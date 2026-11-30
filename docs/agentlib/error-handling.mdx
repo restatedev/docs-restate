@@ -48,7 +48,7 @@ The code is the `ToolError`'s code, or `tool_failed` for any other `TerminalErro
 A tool call that a guardrail or an approver rejects returns `{"status": "denied", "message": "..."}` instead.
 
 A `TerminalError` from elsewhere in the run, such as a `beforeRun` guardrail, is passed to the model as a note before its next model call.
-These error notes aren't saved to the conversation. Each note emits an `error-note` [progress event](/agentlib/steering-and-progress#progress-events) with the error's origin, code, and message.
+These error notes aren't saved to the conversation. Each note emits an `error-note` [progress event](/agentlib/progress-and-streaming#progress-events) with the error's origin, code, and message.
 
 Some failures fail the run instead of reaching the model: a failed model call, a failure to load or save the conversation or to list skills, an `afterRun` rejection or error for a stopped or interrupted run, and an error in `onProgress` for a run event or a `tool-end` event.
 A `TerminalError` in `onProgress` for another tool event fails only that tool call. A `TerminalError` in `beforeSteering` drops the steering message instead of reaching the model.
@@ -67,7 +67,7 @@ Common codes:
 | `agent_stopped` | A sub-agent or fork stopped before finishing. The message contains its summary. |
 | `output_limit` | A tool's output or the model's text exceeds `maxOutputChars`. |
 | `depth_limit` | Nested tool calls exceeded `maxToolDepth`. |
-| `program_error` | A [code mode](/agentlib/tools#code-mode) program failed. The message lists the tool calls that the program made. |
+| `program_error` | A [code mode](/agentlib/code-mode) program failed. The message lists the tool calls that the program made. |
 | `invalid_response`, `incomplete_response` | The model's response was invalid, or ended before it was complete, for example because a content filter stopped it. |
 | `cut_off` | The tool call was in a reply cut off at the output token limit, so it never ran. |
 
@@ -113,10 +113,10 @@ A reply cut off at the output token limit fails the run with an `AgentTerminalEr
 With `aiModel`, when you set `maxOutputTokens`, a reply that uses the whole limit counts as cut off, whatever finish reason the provider reports, because some providers report a call that was cut off as complete.
 
 A model call that fails is retried under the model's [retry policy](/agentlib/models#retries). If the attempts run out, or the failure can't be fixed by retrying, `run` throws a `TerminalError`.
-A context overflow is handled separately: see [Sessions](/agentlib/sessions#context-window).
+A context overflow is handled separately: see [Context window](/agentlib/compaction#context-window).
 
 ## Cancellation
 
 - **Invocation cancellation:** When you [cancel the invocation](/services/invocation/managing-invocations#cancel), the run stops at its next durable operation. Unfinished tool calls are interrupted, child invocations are cancelled, and the handler fails with a `CancelledError`. The conversation keeps the turn, with a `run-cancelled` note. The model of the cancelled run never receives the cancellation.
-- **Interruption:** An [interrupted](/agentlib/steering-and-progress#steering-and-interruption) run isn't an error. It returns the status `interrupted`, and unfinished tool calls are recorded as cancelled.
+- **Interruption:** An [interrupted](/agentlib/steering) run isn't an error. It returns the status `interrupted`, and unfinished tool calls are recorded as cancelled.
 - **Background tool cancellation:** When the model cancels a background tool call with `cancelOperationTool`, the call's result is `{status: "cancelled", message}`, with the model's reason as the message, or `Cancelled by the agent` if the model gives no reason.

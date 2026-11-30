@@ -56,7 +56,7 @@ Ask whether a caller would send a follow-up to the same key, and whether a later
 
 A conversation can outlive the resources that its runs used. If the agent creates a resource per request, such as the sandbox in the coding task example, the history of a later request refers to a resource that no longer exists. Run such an agent in a service, or keep the resource per key.
 
-A handler that runs the same agent several times in one request can also use a conversation, so that each run receives the earlier output without resending it. See [Review loop](/agentlib/multi-agent#review-loop).
+A handler that runs the same agent several times in one request can also use a conversation, so that each run receives the earlier output without resending it. See [Review loop](/agentlib/workflows#review-loop).
 
 ## Run results
 
@@ -66,7 +66,7 @@ A handler that runs the same agent several times in one request can also use a c
 |---|---|
 | `completed` | The model returned a final answer. `output` holds the answer. |
 | `stopped` | The run reached `maxSteps` or `maxToolCalls`. `reason` is `max_steps` or `max_tool_calls`. |
-| `interrupted` | The application [interrupted](/agentlib/steering-and-progress#steering-and-interruption) the run. `reason` holds the interrupt reason. |
+| `interrupted` | The application [interrupted](/agentlib/steering) the run. `reason` holds the interrupt reason. |
 
 If the run fails, for example because a model call fails after its retries or a reply is cut off at the output token limit, `run` throws instead of returning a result. See [Error handling](/agentlib/error-handling).
 
@@ -74,7 +74,7 @@ Read `output` as the answer only when the status is `completed`.
 For a stopped or interrupted run, agentlib makes one more model call, without tools, that summarizes the run, and puts the summary in `output`. If that call fails, `output` holds a note that no summary could be generated.
 Configure that call with `finalize`, which defaults to the agent's model, or set `finalize: false` to skip it.
 
-Every result also includes the number of `steps`, the run's `messages`, and its token `usage`. `messages` holds the earlier messages, from `messages` or the loaded `conversation`, followed by the messages of this run. A conversation with a stored [summary](/agentlib/sessions#compaction-in-conversations) loads only the messages after the summary, so `messages` starts there.
+Every result also includes the number of `steps`, the run's `messages`, and its token `usage`. `messages` holds the earlier messages, from `messages` or the loaded `conversation`, followed by the messages of this run. A conversation with a stored [summary](/agentlib/compaction#compaction-in-conversations) loads only the messages after the summary, so `messages` starts there.
 
 ## Typed output
 
@@ -148,14 +148,14 @@ If a handler starts more than one run, for example of two agents, or of one agen
 const draft = yield* writer.run(task, {name: `write-${i}`});
 ```
 
-agentlib includes the name in the run's approval signal names, so an approval for one run can't resolve a tool call in another. See [Multi-agent](/agentlib/multi-agent#review-loop) for a complete example.
+agentlib includes the name in the run's approval signal names, so an approval for one run can't resolve a tool call in another. See [Agents in workflows](/agentlib/workflows#review-loop) for a complete example.
 
 ## Limits
 
 | Option | Default | Effect |
 |---|---|---|
 | `maxSteps` | 10 | Steps per run, including the final answer. A step whose model call a [guardrail](/agentlib/guardrails) rejects also counts. The run stops with `max_steps` when it reaches the limit. |
-| `maxToolCalls` | 128 | Tool calls per run, including nested calls, such as the calls made from [code mode](/agentlib/tools#code-mode). If a step requests more calls than remain, none of them run, and the run stops with `max_tool_calls`. A nested call over the limit also stops the run. |
+| `maxToolCalls` | 128 | Tool calls per run, including nested calls, such as the calls made from [code mode](/agentlib/code-mode). If a step requests more calls than remain, none of them run, and the run stops with `max_tool_calls`. A nested call over the limit also stops the run. |
 | `maxToolDepth` | 16 | Depth of nested tool calls. A deeper call fails with the code `depth_limit`. |
 | `maxOutputTokens` | Unset | Tokens per model reply during the agent loop. When it's unset, the model's provider chooses the limit. See [Reply limit](/agentlib/models#reply-limit). A reply cut off at the limit fails the run. The finalization call for a stopped or interrupted run doesn't receive this limit. Compaction summaries that the agent's model writes receive it, and summaries from a separate `compaction.model` don't. |
 | `maxOutputChars` | 128000 | Characters of model text, tool output, and final output. A tool output over the limit fails the tool call with the code `output_limit`. |
