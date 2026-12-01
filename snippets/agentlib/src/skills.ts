@@ -1,3 +1,4 @@
+import {existsSync} from "node:fs";
 import {readdir, readFile} from "node:fs/promises";
 import {join} from "node:path";
 import * as restate from "@restatedev/restate-sdk-gen";
@@ -17,7 +18,9 @@ export function folderSkills(root: string): SkillSource {
   return {
     async list() {
       const entries = await readdir(root, {withFileTypes: true});
-      const folders = entries.filter((entry) => entry.isDirectory());
+      const folders = entries.filter(
+        (entry) => entry.isDirectory() && existsSync(join(root, entry.name, "SKILL.md")),
+      );
       return Promise.all(
         folders.map(async (folder) => {
           const location = join(root, folder.name);

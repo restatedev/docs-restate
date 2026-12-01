@@ -48,7 +48,9 @@ export function folderSkills(root: string): SkillSource {
   return {
     async list() {
       const entries = await readdir(root, {withFileTypes: true});
-      const folders = entries.filter((entry) => entry.isDirectory());
+      const folders = entries.filter(
+        (entry) => entry.isDirectory() && existsSync(join(root, entry.name, "SKILL.md")),
+      );
       return Promise.all(
         folders.map(async (folder) => {
           const location = join(root, folder.name);
@@ -75,7 +77,7 @@ const writer = agent({
 
 - **Location.** `list` returns each skill's name, description, and `location`, here the skill's folder. The model doesn't see the location. agentlib passes the skill with its location to `load` and `read`.
 - **Journaled calls.** agentlib journals each call. `list` runs once per run, so the skill list stays the same for the whole run, also on replay.
-- **Skill files.** The model gets `read_skill_file` only if the source implements `read`. agentlib rejects absolute paths and paths that contain `..` before it calls `read`.
+- **Skill files.** The model gets `read_skill_file` only if the source implements `read`. agentlib rejects paths that start with `/` or contain a `..` segment before it calls `read`.
 - **Invalid skills.** agentlib skips an invalid skill from a custom source and logs a warning.
 
 This parser reads only single-line `name` and `description` fields. The [skills lesson](https://github.com/restatedev/agentlib/blob/main/packages/examples/src/lessons/19_skills.ts) parses multiline frontmatter values, and the [reference architecture](https://github.com/restatedev/ai-examples/blob/main/agentlib/reference-architecture/packages/libs/core/src/integrations/skills.ts) reads skills from a GitHub repository.

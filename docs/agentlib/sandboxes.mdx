@@ -4,8 +4,8 @@ description: "Give an agent's tools a sandbox to run commands and edit files in,
 icon: "box"
 ---
 
-agentlib doesn't create sandboxes. Your handler connects to a sandbox at a provider, such as Modal, and passes a client for it to the tools in the [run context](/agentlib/tools#run-context).
-Restate journals each call to the provider, so a retry or a replay reconnects to the same sandbox instead of creating another one.
+agentlib doesn't provide sandboxes for commands and files. Your handler connects to a sandbox at a provider, such as Modal, and passes a client for it to the tools in the [run context](/agentlib/tools#run-context).
+The handler wraps each lifecycle call to the provider in `restate.run`, so a replay reuses the journaled sandbox reference instead of creating another sandbox.
 
 ## Connect to a sandbox
 
@@ -113,8 +113,8 @@ function* openSandbox(): restate.Operation<SandboxRef> {
 ```
 
 - **One run at a time.** Restate runs one exclusive handler per key, so one run uses the sandbox at a time, without a lock.
-- **The reference in state.** The handler stores the reference as soon as it has one, so the next request finds the sandbox even if this request fails. The `finally` block suspends the sandbox when the run completes, fails, or is cancelled. If you [kill](/services/invocation/managing-invocations#kill) the invocation, `finally` doesn't run and the compute keeps running, so the next `resume` reuses it or starts new compute. Set a timeout at your provider, so that compute that nobody suspends stops.
-- **No retries for commands.** `runCommand` sets `retry: {maxAttempts: 1}`, because running a command twice can have a different effect. After a failure, the model receives the error and can inspect the sandbox. A crash before agentlib journals the result still runs the command again.
+- **The reference in state.** The handler stores the reference as soon as it has one, so the next request finds the sandbox even if this request fails. The `finally` block suspends the sandbox when the run completes, fails with a terminal error, or is cancelled. If you [kill](/services/invocation/managing-invocations#kill) the invocation, `finally` doesn't run and the compute keeps running, so the next `resume` reuses it or starts new compute. Set a timeout at your provider, so that compute that nobody suspends stops.
+- **No retries for commands.** `runCommand` sets `retry: {maxAttempts: 1}`, because running a command twice can have a different effect. After a failure, the model receives the error and can inspect the sandbox. A crash before the result is journaled still runs the command again.
 - **Files, not processes.** Suspending stops the processes in the sandbox. Start long-running processes again in a later request.
 
 `close` deletes the sandbox and the conversation.

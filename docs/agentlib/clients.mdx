@@ -81,26 +81,26 @@ export async function askAndAttach(restateUrl: string, chatId: string, message: 
 }
 ```
 
-A request with the same idempotency key attaches to the running request, or returns its stored answer, instead of adding another turn to the conversation. Use a new idempotency key for each new message.
+A request with the same idempotency key attaches to the running request, or returns its stored answer, instead of adding another turn to the conversation. Restate keeps the answer for the idempotency retention period, one day by default. Use a new idempotency key for each new message.
 To attach with the idempotency key instead of the invocation ID, or to let the TypeScript client retry calls, see [Attach to an invocation](/services/invocation/http#attach-to-an-invocation) and [Automatic retries](/services/invocation/clients/typescript-sdk#automatic-retries).
 
 ## Errors
 
 | Outcome | Response |
 |---|---|
-| The run completes, stops, or is interrupted | `200` with the handler's return value. In the example, `ask` returns the run's output, or the reason when a stopped run has no output. |
-| The run fails with a terminal error, for example because the model is unavailable | `500` with the error message, for example `{"code": 500, "message": "The model is unavailable", "source": "invocation"}`. A [`TerminalError`](/develop/ts/error-handling) with an `errorCode` sets another status code. |
+| The run completes, stops, or is interrupted | `200` with the handler's return value. In the example, `ask` returns the run's output, or the reason when a stopped or interrupted run has no output. |
+| The run fails with a terminal error, for example because the model is unavailable | `500` with the error message, for example `{"code": 500, "message": "The model is unavailable", "source": "invocation"}`. A [`TerminalError`](/develop/ts/error-handling) with an `errorCode` sets another status code. When the provider rejects a request, `aiModel` uses the provider's status code, for example `401` for an invalid API key. |
 | The invocation is [cancelled](/services/invocation/managing-invocations#cancel) | `409` with `{"code": 409, "message": "Cancelled", "source": "invocation"}` |
 
 - A retryable error, such as a crash of the service, doesn't reach the client. Restate retries the invocation, the run continues from its journal, and the client keeps waiting.
 - The TypeScript client throws an `HttpCallError` with the `status` and the response body in `responseText`.
-- An error with the source `invocation` comes from the handler, so retrying it returns the same error. See [Retrying requests](/services/invocation/http#retrying-requests).
+- An error with the source `invocation` is the final outcome of the invocation. Sending the request again with the same idempotency key returns the same error. Sending it without an idempotency key starts a new run, which adds another turn to the conversation. See [Retrying requests](/services/invocation/http#retrying-requests).
 - The conversation keeps a failed turn, with a note on why it failed. See [Failed runs](/agentlib/sessions#failed-runs).
 
 ## Expose the agent to a browser
 
-The Restate ingress doesn't authenticate callers. A caller that reaches it can call every public handler with any key, so a browser that calls the ingress directly can read and write every user's chats. See [Security](/server/security#securing-the-ingress-port).
+The Restate ingress doesn't authenticate your users: a self-hosted ingress accepts every request, and a Restate Cloud API key grants access to every public handler. A caller that reaches the ingress can call every public handler with any key, so a browser that calls the ingress directly can read and write every user's chats. See [Security](/server/security#securing-the-ingress-port).
 
 Put your backend between the browser and Restate. The backend authenticates the user, chooses the chat ID from the user's identity, calls only the handlers that the UI needs, and keeps Restate credentials, such as a Restate Cloud API key, out of the browser.
-The web app of the [agent reference architecture](/ai/reference-architecture) does this with a Next.js route, which maps a fixed set of operations to the agent's handlers.
+The web app of the [agent reference architecture](/ai/reference-architecture) routes the browser's requests through a Next.js route, which maps a fixed set of operations to the agent's handlers. It doesn't authenticate users, so add authentication before you deploy it.
 Mark handlers that only your services call as [private](/services/configuration#private-services), so that the ingress rejects requests for them.

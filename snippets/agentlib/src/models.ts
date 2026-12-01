@@ -42,13 +42,20 @@ const viaGateway = modelGateway((request) => restate.client(modelService).genera
 // <end_gateway>
 
 declare const myLlmClient: {
-  complete(request: ModelRequest, options: {signal: AbortSignal}): Promise<{text: string}>;
+  complete(
+    request: ModelRequest,
+    options: {signal: AbortSignal},
+  ): Promise<{text: string; inputTokens: number; outputTokens: number}>;
 };
 
 // <start_custom>
 const customModel = journaledModel(async (request, {signal}) => {
   const response = await myLlmClient.complete(request, {signal});
-  return {type: "final", text: response.text};
+  return {
+    type: "final",
+    text: response.text,
+    usage: {inputTokens: response.inputTokens, outputTokens: response.outputTokens},
+  };
 });
 // <end_custom>
 

@@ -55,7 +55,7 @@ export const gitHubWebhook = restate.service({
 
       const name = headers.get("x-github-event");
       const event: GitHubEvent = JSON.parse(new TextDecoder().decode(body));
-      // Skip the comments that the agent posts through its GitHub App
+      // Skip events from bots, such as the comments that the agent posts through its GitHub App
       if (event.sender.type === "Bot") return;
       let message: string;
       if (name === "issues" && event.action === "opened") {

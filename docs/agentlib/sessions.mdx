@@ -35,7 +35,7 @@ export const chatSession = restate.object({
 - Each object key has its own conversation, so `ChatSession/bob` and `ChatSession/alice` are separate.
 - Restate runs one exclusive handler per key at a time, so the runs of a session never interleave.
 - A shared handler such as `history` can read the turn that is running. See [Saving progress](#saving-progress).
-- Read the history from a shared handler with `page(from, limit)`, which returns up to `limit` messages (default 100, at most 1000) and `next`, the offset of the following page. For a negative `from` or a `limit` outside 1 to 1000, `page` throws a `TypeError`, which Restate retries, so validate the values that clients send. Call `history` with `{}` for the first page, then pass `next` as `from` in subsequent requests until the page is empty.
+- Read the history from a shared handler with `page(from, limit)`, which returns up to `limit` messages (default 100, at most 1000) and `next`, the offset of the following page. For a `from` that isn't a nonnegative integer, or a `limit` that isn't an integer from 1 to 1000, `page` throws a `TypeError`, which Restate retries, so validate the values that clients send. Call `history` with `{}` for the first page, then pass `next` as `from` in subsequent requests until the page is empty.
 - `state.preload` lists the conversation's metadata and summary keys, so each invocation receives only those keys from Restate and fetches the chunks that it reads, instead of the whole conversation. See [Lazy state](#lazy-state).
 
 ## Saving progress
@@ -65,10 +65,10 @@ When a terminal error fails the run, including a cancellation of the invocation,
 The run saves no note when:
 
 - **The error is retryable.** Restate retries the invocation, and the run continues from its journal.
-- **`beforeRun` throws `AgentTerminalError`.** The run saves nothing, not even its input.
+- **The run ends before `beforeRun` accepts its input**, for example because `beforeRun` throws `AgentTerminalError`, or because the invocation is cancelled while `beforeRun` runs. The run saves nothing, not even its input.
 - **The run fails with `ConversationConflictError`.** Another run changed the conversation, so another save would fail too.
 
-The run saves its input with its first save. If a client sends the same request again after a failure, the conversation gets a new turn after the failed one. To retry a request without adding a turn, send it with an [idempotency key](/services/invocation/http#using-an-idempotency-key).
+The run saves its input with its first save. If a client sends the same request again after a failure, the conversation gets a new turn after the failed one. To retry a request without adding a turn, send it with an [idempotency key](/services/invocation/http#using-an-idempotency-key). Restate keeps the result of a request with an idempotency key for the idempotency retention period, one day by default.
 
 A [killed](/services/invocation/managing-invocations#kill) invocation runs no more code, so tool calls that it saved can stay without results. The next run gives each of them a `cancelled` result, which says that the call was interrupted and may have taken effect. Cancel instead of killing when you can: a cancelled run closes its calls itself, with the reason.
 
@@ -87,7 +87,7 @@ A [killed](/services/invocation/managing-invocations#kill) invocation runs no mo
 - A run writes only the chunk that it extends, the new chunks, and the metadata, so the size of each write depends on the new messages, not on the length of the conversation.
 - `count` is the number of stored messages and serves as the conversation's version. Before each save, a run checks that `count` hasn't changed since it loaded the conversation or saved last. If another run saved in the meantime, the run throws `ConversationConflictError`, a `TerminalError`.
 - Within one invocation, `Conversation` reads each state key at most once and keeps the values that it read and wrote, so the saves of a run don't read the chunks again. A shared handler that calls `page` twice in one invocation receives the values from its first read, so call it once per invocation.
-- [Compaction](/agentlib/compaction#compaction-in-conversations) writes the summary's `text` to `conversation/summary`, together with `through`, the number of messages that the summary replaces. A run then receives the summary instead of the messages before `through`, and reads only the chunks after it. Saves don't rewrite the summary. The messages stay in state, so `page` still returns every message.
+- [Compaction](/agentlib/compaction#compaction-in-conversations) writes the summary's `text` to `conversation/summary`, together with `through`, the number of messages that the summary replaces. A run then receives the summary instead of the messages before `through`, and reads only the chunks that hold messages from `through` on. A save writes the summary only when the run has a new summary to store. The messages stay in state, so `page` still returns every message.
 - `Conversation` reads with shared state and writes with exclusive state. A shared handler can read the conversation while a run is in progress, but only an exclusive handler can save to it.
 
 ### Several conversations
@@ -98,7 +98,7 @@ Runs that save to the same conversation must run one after the other. To run age
 
 ## Lazy state
 
-By default, Restate sends all of an object's state to each invocation when it starts, including invocations of shared handlers such as `history` or `steer`. Compaction doesn't remove messages from the state, so every invocation of the session would receive the whole conversation, although a run reads only the chunks after the last summary.
+By default, Restate sends all of an object's state, up to the eager state size limit, to each invocation when it starts, including invocations of shared handlers such as `history` or `steer`. Compaction doesn't remove messages from the state, so every invocation of the session would receive the whole conversation, although a run reads only the chunks after the last summary.
 
 In each object that uses `Conversation`, preload only the conversation's metadata and summary keys in the object's `options`. Each invocation then fetches a chunk when it reads it:
 

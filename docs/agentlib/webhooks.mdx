@@ -39,7 +39,7 @@ export const gitHubWebhook = restate.service({
 
       const name = headers.get("x-github-event");
       const event: GitHubEvent = JSON.parse(new TextDecoder().decode(body));
-      // Skip the comments that the agent posts through its GitHub App
+      // Skip events from bots, such as the comments that the agent posts through its GitHub App
       if (event.sender.type === "Bot") return;
       let message: string;
       if (name === "issues" && event.action === "opened") {
@@ -70,10 +70,10 @@ function signatureMatches(expected: string, received: string | undefined) {
 }
 ```
 
-- **Verify the signature.** The handler receives the unmodified body as raw bytes, computes its HMAC with the webhook's secret, and compares the result with the `x-hub-signature-256` header. A terminal error with code `401` rejects the delivery, and Restate doesn't retry it. See [Write the handler](/services/invocation/webhooks#write-the-handler).
+- **Verify the signature.** The handler receives the unmodified body as raw bytes, computes its HMAC with the webhook's secret, and compares the result with the `x-hub-signature-256` header. A terminal error with code `401` rejects the delivery: Restate doesn't retry the invocation, and in sync mode GitHub receives `401`. See [Write the handler](/services/invocation/webhooks#write-the-handler).
 - **Return immediately.** Senders wait only a few seconds for a response, for example 10 seconds for GitHub, while an agent run can take minutes. The handler sends the event to the agent and doesn't wait for the run.
 - **Deduplicate deliveries.** The idempotency key from the `x-github-delivery` header makes Restate start one run per delivery, also when GitHub delivers the event again.
-- **Skip the agent's own comments.** The agent's comment on the issue is an `issue_comment` event too, which would start another run.
+- **Skip bot events.** The handler ignores deliveries whose sender is a bot. This includes the agent's own comments when it posts them through a GitHub App: each of its comments is an `issue_comment` event too, which would otherwise start another run.
 
 ## Run the agent per issue
 
@@ -104,15 +104,15 @@ export const gitHubThread = restate.object({
 - **One run at a time per issue.** Restate runs one exclusive handler per key, so the events of an issue run in the order they arrive, and different issues run in parallel.
 - **A conversation per issue.** The agent answers a comment with the issue and its earlier answers in its history. See [Sessions](/agentlib/sessions).
 - **A journaled comment.** `restate.run` journals the result of posting the comment, so a replay doesn't post it again.
-- **Idempotency retention.** Restate keeps the idempotency keys of `onEvent` for 3 days, as long as GitHub allows you to redeliver an event.
+- **Idempotency retention.** Restate keeps the idempotency keys of `onEvent` for 3 days, as long as GitHub allows you to redeliver an event. A redelivery within these 3 days doesn't start another run, also when the earlier run failed.
 
 An event for an issue whose run is still in progress waits until the run ends. To deliver the event to the running run instead, send it to a shared handler that steers the run. See [Steering and interruption](/agentlib/steering).
 
 ## Connect GitHub
 
 1. Register the deployment that contains `GitHubWebhook` and `GitHubThread`, and set `GITHUB_WEBHOOK_SECRET` in its environment.
-2. In Restate Cloud, [create an incoming webhook](/services/invocation/webhooks#create-a-webhook) for `GitHubWebhook/receive`. GitHub accepts both delivery modes, because the handler returns immediately.
-3. In your repository settings, add a webhook with the webhook URL, the content type `application/json`, and the same secret. Select the **Issues** and **Issue comments** events. See [Configure webhook senders](/services/invocation/webhooks#github).
+2. In Restate Cloud, [create an incoming webhook](/services/invocation/webhooks#create-a-webhook) for `GitHubWebhook/receive`. Either delivery mode works: GitHub accepts any `2xx` response, and the handler returns well within GitHub's 10 seconds. In sync mode, GitHub's delivery log shows rejected deliveries.
+3. In your repository settings, add a webhook with the webhook URL, the content type `application/json`, and the same secret. Select the **Issues** and **Issue comments** events. GitHub also sends **Issue comments** events for comments on pull requests. See [Configure webhook senders](/services/invocation/webhooks#github).
 
 To test locally, send signed deliveries to the Restate ingress at `http://localhost:8080/GitHubWebhook/receive`.
 
@@ -124,7 +124,7 @@ The handlers for other senders follow the same steps, with the sender's signatur
 |---|---|---|---|
 | GitHub | `x-hub-signature-256` header | `x-github-delivery` header | Sync or async |
 | Linear | `linear-signature` header, and `webhookTimestamp` in the body | `linear-delivery` header | Sync, because Linear treats any status other than `200` as a failure |
-| Slack | `x-slack-signature` and `x-slack-request-timestamp` headers | `event_id` in the body | Sync, because Slack expects the URL verification challenge and slash command replies in the response |
+| Slack | `x-slack-signature` and `x-slack-request-timestamp` headers | `event_id` in the body of Events API requests | Sync, because Slack expects the URL verification challenge and slash command replies in the response |
 
 Reject Linear and Slack deliveries whose timestamp is too old. See [Configure webhook senders](/services/invocation/webhooks#configure-webhook-senders) for the verification code of each sender.
-The [incoming webhooks example](https://github.com/restatedev/examples/tree/main/typescript/integrations/webhooks) has handlers for GitHub, Linear, and Slack that forward events to Virtual Objects, and a script that sends signed sample deliveries. To add an agent, replace the example's Virtual Objects with objects like `GitHubThread` on this page.
+The [incoming webhooks example](https://github.com/restatedev/examples/tree/main/typescript/integrations/webhooks) has handlers for GitHub, Linear, and Slack that forward events to Virtual Objects, and a script that sends signed sample deliveries. To add an agent, replace the logic in the example's Virtual Objects with an agent run, as in `GitHubThread` on this page.

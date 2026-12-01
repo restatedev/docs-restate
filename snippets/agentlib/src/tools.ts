@@ -55,9 +55,9 @@ const reserve: Tool<Order> = tool({
 // The interface declares the handlers with their schemas and descriptions.
 export const refundIface = restate.iface.service("RefundService", {
   getPolicy: restate.iface.schemas({
-    input: z.object({}),
+    input: z.object({orderId: z.string()}),
     output: z.object({refundWindowDays: z.number()}),
-    description: "Read the refund policy.",
+    description: "Read the refund policy for an order.",
   }),
   issueRefund: restate.iface.schemas({
     input: z.object({orderId: z.string(), amountCents: z.number().int().positive()}),

@@ -27,7 +27,7 @@ import {aiModel} from "@restatedev/agentlib/provider";
 const model = aiModel({model: openai("gpt-5.6-luna")});
 ```
 
-The provider reads its credentials, such as `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, when the agent makes its first model call.
+The provider reads its credentials, such as `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, when the agent makes a model call, not when you create the model.
 To pass an API key, a base URL, or a custom `fetch` explicitly, create the provider with its factory function, such as `createOpenAI` or `createAmazonBedrock`.
 
 The OpenAI provider uses the Responses API. For a server that implements only the Chat Completions API, use `createOpenAI({baseURL, apiKey}).chat(modelId)`.
@@ -49,7 +49,8 @@ const claude = aiModel({
 When the provider throttles a call, the next attempt waits for the delay that the provider requests, for example in a `retry-after` header.
 
 Some failures can't be fixed by retrying, such as a missing API key, a feature that the provider doesn't support, or a request that the provider rejects.
-`aiModel` fails these calls immediately, and `run` throws a `TerminalError`.
+`aiModel` fails these calls immediately, and `run` throws a `TerminalError`. For a rejected request, the error code is the provider's HTTP status code.
+A request that is longer than the model's context window is the exception: the run shrinks its context and sends the request once more. See [Context window](/agentlib/compaction#context-window).
 
 A response that the model can fix goes back to the model instead: an empty reply, a reply stopped by a content filter, a reply that announces tool calls without making any, or text longer than `maxOutputChars`.
 agentlib discards the reply, adds a note with the reason, and starts the next step. A reply cut off at the [reply limit](#reply-limit) fails the run instead. See [Error handling](/agentlib/error-handling#model-call-failures).
@@ -61,7 +62,8 @@ agentlib discards the reply, adds a note with the reason, and starts the next st
 | Provider | Limit when `maxOutputTokens` is unset |
 |---|---|
 | `@ai-sdk/anthropic` | The model's maximum from the provider's own table, such as 128,000 for recent Claude models, or 4,096 for a model that the table doesn't list. The provider also lowers a `maxOutputTokens` above a known maximum, with a warning. |
-| `@ai-sdk/openai`, `@ai-sdk/google`, `@ai-sdk/amazon-bedrock`, `@ai-sdk/openai-compatible` | The default of the model's API, because the request carries no limit |
+| `@ai-sdk/openai`, `@ai-sdk/google`, `@ai-sdk/openai-compatible` | The default of the model's API, because the request carries no limit |
+| `@ai-sdk/amazon-bedrock` | The default of the model's API, because the request carries no limit. For Claude with a thinking budget (`reasoningConfig: {type: "enabled", budgetTokens}`), the provider sets the budget plus 4,096. |
 | `@ai-sdk/gateway` | Vercel AI Gateway chooses the limit |
 
 A reply cut off at the limit fails the run with an `AgentTerminalError`, because a new attempt would most likely be cut off too. Set `maxOutputTokens` when you expect long replies. A cut-off reply can also mean that the model is looping.
@@ -71,12 +73,12 @@ See [Model call failures](/agentlib/error-handling#model-call-failures) for what
 
 Prompt caching is on by default.
 For Anthropic and Bedrock, `aiModel` marks the instructions, the newest message, and the end of the previous request as cache points, so each step reads the previous step's prefix from the cache.
-Other providers cache prefixes automatically and ignore these markers.
+Other providers ignore these markers.
 Pass `caching: false` to send no cache points, for example for a Bedrock model without prompt caching.
 
 ## Reasoning models
 
-Enable reasoning through the provider's options. OpenAI reasoning models and Gemini 3 reason by default. Claude needs thinking turned on:
+Configure reasoning through the provider's options. For example, turn on adaptive thinking for Claude:
 
 ```typescript {"CODE_LOAD::agentlib/src/models.ts#reasoning"} 
 const thinkingModel = aiModel({
@@ -93,8 +95,8 @@ Don't edit the stored reasoning: providers reject reasoning that was changed.
 
 <Warning>
     For OpenAI, `aiModel` sets `store: false` by default.
-    If you set `providerOptions: {openai: {store: true}}`, the conversation refers to reasoning that OpenAI stores and deletes after about 30 days.
-    Once OpenAI deletes it, every later run of the conversation fails with `Item with id 'rs_…' not found`.
+    If you set `providerOptions: {openai: {store: true}}`, the conversation refers to reasoning that OpenAI stores, by default for 30 days.
+    After OpenAI deletes it, later runs of the conversation refer to reasoning that no longer exists.
     Keep the default for long-lived conversations.
 </Warning>
 
@@ -150,12 +152,16 @@ A model is a generator function that takes a `ModelRequest` and returns a `Model
 ```typescript {"CODE_LOAD::agentlib/src/models.ts#custom"} 
 const customModel = journaledModel(async (request, {signal}) => {
   const response = await myLlmClient.complete(request, {signal});
-  return {type: "final", text: response.text};
+  return {
+    type: "final",
+    text: response.text,
+    usage: {inputTokens: response.inputTokens, outputTokens: response.outputTokens},
+  };
 });
 ```
 
-A response is either `{type: "final", text}` or `{type: "tool_calls", calls}`. For a reply cut off at the output token limit, return `{type: "cut_off", text, calls}` with the tool calls whose arguments are complete, and the run fails as it does with `aiModel`. Throw a `TerminalError` for a failure that a retry would repeat, such as an invalid API key. The run then fails instead of retrying.
+A response is `{type: "final", text}`, `{type: "tool_calls", calls}`, or, for a reply cut off at the output token limit, `{type: "cut_off", text, calls}` with the tool calls whose arguments are complete. A cut-off reply fails the run, as it does with `aiModel`. Throw a `TerminalError` for a failure that a retry would repeat, such as an invalid API key. The run then fails instead of retrying.
 When the provider rejects a request as longer than the model's context window, throw a `ContextOverflowError`, so that the run shrinks its context and asks again. See [Context window](/agentlib/compaction#context-window).
 Include `usage` in the response, so that `result.usage` counts the call's tokens.
 
-In the Restate UI, each step's model call appears as a journal entry named `Ask model`. Summary calls set the request's `name`: `Summarize stopped run`, and `Compact context` for [compaction](/agentlib/compaction). `journaledModel` names the entry after the request's `name`, then its own `name` option, then `Ask model`.
+In the Restate UI, each step's model call appears as a journal entry named `Ask model`. With `modelGateway`, the agent's journal shows a call to the gateway handler, and the `Ask model` entry is in the gateway's invocation. Summary calls set the request's `name`: `Summarize stopped run`, and `Compact context` for [compaction](/agentlib/compaction). `journaledModel` names the entry after the request's `name`, then its own `name` option, then `Ask model`.
