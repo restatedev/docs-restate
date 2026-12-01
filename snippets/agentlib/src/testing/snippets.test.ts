@@ -1,4 +1,5 @@
 // Runs the documentation snippets against a real Restate server with a fixture model.
+import {createHmac} from "node:crypto";
 import {afterAll, beforeAll, expect, it, vi} from "vitest";
 import {connect} from "@restatedev/restate-sdk-clients";
 import {RestateContainer, RestateTestEnvironment} from "@restatedev/restate-sdk-testcontainers";
@@ -10,6 +11,10 @@ import {racingAgents, racingSession, supportRouter, tripSession} from "../multi_
 import {hotelBooking} from "../guardrails.js";
 import {refunds} from "../errors.js";
 import {notifyReviewer} from "../services.js";
+import {changeReview, refundClaims} from "../workflows.js";
+import {gitHubThread, gitHubWebhook, postedComments} from "../webhooks.js";
+import {codingSession, lifecycle} from "../sandboxes.js";
+import {skilledWriter} from "../skills.js";
 
 vi.mock("@restatedev/agentlib/provider", async () => {
   const {verifyModel} = await import("./verify-model.js");
@@ -25,7 +30,7 @@ let env: RestateTestEnvironment;
 
 beforeAll(async () => {
   env = await RestateTestEnvironment.start({
-    services: [support, ticketTriage, ticketApproval, aiSession, chatSession, compactedChat, customSummaryChat, manualChat, supportRouter, racingAgents, racingSession, tripSession, hotelBooking, refunds],
+    services: [support, ticketTriage, ticketApproval, aiSession, chatSession, compactedChat, customSummaryChat, manualChat, supportRouter, racingAgents, racingSession, tripSession, hotelBooking, refunds, refundClaims, changeReview, gitHubWebhook, gitHubThread, codingSession, skilledWriter],
     container: () => new RestateContainer().alwaysReplay().disableRetries(),
   });
 }, 60_000);
@@ -124,6 +129,24 @@ it("summarizes with custom compaction instructions", async () => {
   expect(state["conversation/summary"]).toMatchObject({text: "Open requests and order IDs"});
 }, 120_000);
 
+it("chains agents with a journaled step in between", async () => {
+  expect(await ingress().client(refundClaims).process("My mug arrived broken")).toBe(
+    `a|users:1|${JSON.stringify({orderId: "O-7", decision: "refunded with ID re_O-7_2500"})}`,
+  );
+  expect(await ingress().client(refundClaims).process("My laptop arrived broken")).toBe(
+    `a|users:1|${JSON.stringify({orderId: "O-7", decision: "escalated to a person"})}`,
+  );
+});
+
+it("runs agents in parallel and merges their answers", async () => {
+  const reviews = {
+    security: "the|users:1|diff",
+    performance: "the|users:1|diff",
+    tests: "the|users:1|diff",
+  };
+  expect(await ingress().client(changeReview).review("diff")).toBe(`the|users:1|${JSON.stringify(reviews)}`);
+});
+
 it("routes to a specialist", async () => {
   expect(await ingress().client(supportRouter).ask("my invoice")).toBe("billing|users:1|my invoice");
 });
@@ -216,4 +239,61 @@ it("returns 409 to a client attached to a cancelled run", async () => {
   const response = await attached;
   expect(response.status).toBe(409);
   expect(await response.json()).toEqual({code: 409, message: "Cancelled", source: "invocation"});
+});
+
+process.env.GITHUB_WEBHOOK_SECRET = "gh-secret";
+
+function deliver(event: string, deliveryId: string, payload: object, secret = "gh-secret") {
+  const body = JSON.stringify(payload);
+  return fetch(`${env.baseUrl()}/GitHubWebhook/receive`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-github-event": event,
+      "x-github-delivery": deliveryId,
+      "x-hub-signature-256": "sha256=" + createHmac("sha256", secret).update(body).digest("hex"),
+    },
+    body,
+  });
+}
+
+it("starts agent runs from GitHub webhooks", async () => {
+  const issue = {number: 7, title: "Export fails", body: "CSV export returns 500"};
+  const repository = {full_name: "acme/app"};
+  const opened = {action: "opened", repository, issue, sender: {login: "ana", type: "User"}};
+  const comment = {action: "created", repository, issue, comment: {body: "It happens on Safari"}, sender: {login: "ana", type: "User"}};
+  const botComment = {...comment, comment: {body: "Which browser?"}, sender: {login: "triage[bot]", type: "Bot"}};
+
+  expect((await deliver("issues", "d1", opened)).status).toBe(200);
+  await vi.waitFor(() => expect(postedComments).toHaveLength(1), {timeout: 3000});
+  expect(postedComments[0]).toEqual({thread: "acme/app#7", body: "GitHub|users:1|ana opened: Export fails\n\nCSV export returns 500"});
+
+  // A redelivery keeps its delivery ID, so Restate deduplicates it
+  expect((await deliver("issues", "d1", opened)).status).toBe(200);
+  expect((await deliver("issue_comment", "d2", botComment)).status).toBe(200);
+  expect((await deliver("issue_comment", "d3", comment)).status).toBe(200);
+  await vi.waitFor(() => expect(postedComments).toHaveLength(2), {timeout: 3000});
+  // The comment continues the issue's conversation
+  expect(postedComments[1]).toEqual({thread: "acme/app#7", body: "GitHub|users:2|ana commented: It happens on Safari"});
+
+  expect((await deliver("issues", "d4", opened, "wrong-secret")).status).toBe(401);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(postedComments).toHaveLength(2);
+});
+
+it("keeps a sandbox's files across the requests of a session", async () => {
+  const session = ingress().client(codingSession, "s1");
+  expect(await session.chat("save hello")).toBe(JSON.stringify({status: "success", output: {path: "notes.txt"}}));
+  expect(await session.chat("read")).toBe(JSON.stringify({status: "success", output: "hello"}));
+  await session.close();
+  expect(lifecycle).toEqual(["provision s1", "suspend s1", "resume s1", "suspend s1", "destroy s1"]);
+});
+
+it("loads skills from a folder of SKILL.md files", async () => {
+  const output = JSON.parse(await ingress().client(skilledWriter).write("Release notes for 2.4.0"));
+  expect(output.listed).toBe(true);
+  expect(output.results.map((result: {output: string}) => result.output)).toEqual([
+    "Group the changes into Added, Changed, and Fixed. Follow the layout in template.md.",
+    "## <version>\n### Added\n...\n### Changed\n...\n### Fixed\n...\n",
+  ]);
 });

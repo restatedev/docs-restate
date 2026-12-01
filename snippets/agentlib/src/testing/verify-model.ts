@@ -13,9 +13,32 @@ export const verifyModel = journaledModel(async (request): Promise<ModelResponse
     const custom = JSON.stringify(request).includes("promises made to the customer");
     return {type: "final", text: custom ? "Open requests and order IDs" : "Earlier turns, summarized"};
   }
+  // Tool results since the last user message, so earlier turns of a conversation don't count
+  const lastUser = request.messages.map((message) => message.role).lastIndexOf("user");
+  const current = request.messages.slice(lastUser + 1).flatMap((message) => (message.role === "tool" ? [message.result] : []));
+  if (names.includes("writeFile")) {
+    if (current.length > 0) return {type: "final", text: JSON.stringify(current.at(-1))};
+    if (input.startsWith("save ")) {
+      return {type: "tool_calls", calls: [{id: "w1", name: "writeFile", input: {path: "notes.txt", content: input.slice(5)}}]};
+    }
+    return {type: "tool_calls", calls: [{id: "r1", name: "readFile", input: {path: "notes.txt"}}]};
+  }
+  if (names.includes("load_skill")) {
+    if (current.length === 0) {
+      return {type: "tool_calls", calls: [{id: "s1", name: "load_skill", input: {name: "release-notes"}}]};
+    }
+    if (current.length === 1) {
+      return {type: "tool_calls", calls: [{id: "s2", name: "read_skill_file", input: {name: "release-notes", path: "template.md"}}]};
+    }
+    const listed = JSON.stringify(request).includes("release-notes: Write release notes from a list of changes.");
+    return {type: "final", text: JSON.stringify({listed, results: current})};
+  }
   if (request.outputSchema) {
     if (request.instructions?.startsWith("Choose the one specialist")) {
       return {type: "final", text: "", output: {specialist: "billing"}};
+    }
+    if (request.instructions?.startsWith("Extract the refund claim")) {
+      return {type: "final", text: "", output: {orderId: "O-7", amountCents: input.includes("laptop") ? 120_000 : 2_500}};
     }
     return {type: "final", text: "", output: {category: "billing", summary: input}};
   }
