@@ -42,7 +42,7 @@ export const fixtureModel = journaledModel(async (request): Promise<ModelRespons
 });
 ```
 
-The request contains the `messages` and the available `tools`, and, when they apply, the `instructions`, `maxOutputTokens`, the `step` number, and the `outputSchema` for typed output. A request without a `step` asks for a summary, for example of a stopped run, and its `name` names the summary, such as `Summarize stopped run`. For typed output, return `{type: "final", text: "", output}`.
+The request contains the `messages` and the available `tools`, and, when they apply, the `instructions`, `maxOutputTokens`, the `step` number, and the `outputSchema` for typed output. A request without a `step` asks for a summary, for example of a stopped run, and its `name` identifies the summary, such as `Summarize stopped run`. For typed output, return `{type: "final", text: "", output}`.
 This fixture returns an answer only after it receives a successful `lookupTicket` result with valid ticket data. A missing tool or failed lookup fails the test.
 
 ## Integration tests
@@ -52,7 +52,7 @@ Replace the model provider with the fixture, start the services in a Restate con
 ```typescript {"CODE_LOAD::harness/src/testing/ticket-desk.test.ts#test"} 
 import {afterAll, beforeAll, expect, it, vi} from "vitest";
 import {connect} from "@restatedev/restate-sdk-clients";
-import {RestateContainer, RestateTestEnvironment} from "@restatedev/restate-sdk-testcontainers";
+import {RestateTestEnvironment} from "@restatedev/restate-sdk-testcontainers";
 import {ticketDesk} from "../tools.js";
 import {fetchTicket} from "../services.js";
 
@@ -72,7 +72,8 @@ let env: RestateTestEnvironment;
 beforeAll(async () => {
   env = await RestateTestEnvironment.start({
     services: [ticketDesk],
-    container: () => new RestateContainer().alwaysReplay().disableRetries(),
+    alwaysReplay: true,
+    disableRetries: true,
   });
 }, 60_000);
 
@@ -99,9 +100,9 @@ it("fails when the lookup does not return a ticket", async () => {
 
 - `vi.mock` replaces `aiModel` with the fixture, so the test imports the same services that your application serves.
 - The `fetchTicket` spy calls the original function and records each call. The assertion verifies that replay doesn't repeat the lookup, and the second test verifies that a failed lookup cannot produce a successful answer.
-- `alwaysReplay()` makes Restate replay the invocation at every suspension point. `disableRetries()` sets the server's default retry policy to one attempt, so an invocation that fails with a retryable error is killed immediately. Retry policies of an `asyncTool`, a model, or a service still apply.
+- `alwaysReplay` makes Restate replay the invocation at every suspension point, and `disableRetries` makes Restate kill an invocation that fails with a retryable error instead of retrying it. Retry policies of an `asyncTool`, a model, or a service still apply. See [Testing](/develop/ts/testing).
 
-A run rejects a tool call whose ID an earlier message in its conversation already used: the call doesn't run, and the model receives an `invalid_response` note instead. A fixture that returns the same call IDs in every turn therefore runs no tools after the first turn of a conversation. Use a new object key per test, or return unique call IDs per turn.
+A run rejects a batch of tool calls if a call reuses the ID of an earlier call in its history: no call in the batch runs, and the model receives an `invalid_response` note instead. A fixture that returns the same call IDs in every turn therefore runs no tools after the first turn of a conversation. Use a new object key per test, or return unique call IDs per turn.
 
 Assert on observable effects: a tool that must run once runs once, an approval blocks the run until it's resolved, and the losing run of a race is cleaned up.
 The [Restate Harness integration tests](https://github.com/restatedev/harness/blob/main/packages/tests/src/examples.integration.ts) test the tutorial lessons this way.

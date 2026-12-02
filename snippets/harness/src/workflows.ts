@@ -58,6 +58,9 @@ export const changeReview = restate.service({
         restate.spawn(performanceReviewer.run(diff, {name: "performance"})),
         restate.spawn(testReviewer.run(diff, {name: "tests"})),
       ]);
+      for (const review of [security, performance, tests]) {
+        if (review.status !== "completed") throw new TerminalError(`Review ${review.status}`);
+      }
       const reviews = {security: security.output, performance: performance.output, tests: tests.output};
       const summary = yield* summarizer.run(JSON.stringify(reviews), {name: "summary"});
       if (summary.status !== "completed") throw new TerminalError(`Summarizer ${summary.status}`);

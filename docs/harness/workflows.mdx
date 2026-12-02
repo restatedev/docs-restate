@@ -1,10 +1,11 @@
 ---
 title: "Agents in workflows"
-description: "Run agents as steps of a handler, next to your own code and other durable operations: chains, parallel agents, routing, review loops, and races."
+description: "Run agents from your own code, as steps of a handler or as separate services: chains, parallel agents, worker services, routing, review loops, and races."
 icon: "diagram-project"
 ---
 
-A handler can run agents as steps of a workflow, next to your own code and other durable operations, such as service calls, timers, and journaled calls to external APIs. Your code decides the control flow, and each run journals its model calls and the durable steps of its tools. After a failure, the handler replays its journal: the model calls, tool steps, and other steps that completed return their journaled results, and the handler continues where it stopped.
+A handler can run agents as steps of a workflow, next to your own code and other durable operations, such as service calls, timers, and journaled calls to external APIs. Your code decides the control flow, and each run journals its model calls and the durable steps of its tools, so after a failure, the handler replays its journal and continues where it stopped.
+To let the model decide when another agent takes part in a run, see [Sub-agents, handoffs, and forks](/harness/sub-agents).
 
 If a handler starts more than one run, give each run a distinct `name`. See [Run names](/harness/agents#run-names).
 
@@ -69,6 +70,9 @@ export const changeReview = restate.service({
         restate.spawn(performanceReviewer.run(diff, {name: "performance"})),
         restate.spawn(testReviewer.run(diff, {name: "tests"})),
       ]);
+      for (const review of [security, performance, tests]) {
+        if (review.status !== "completed") throw new TerminalError(`Review ${review.status}`);
+      }
       const reviews = {security: security.output, performance: performance.output, tests: tests.output};
       const summary = yield* summarizer.run(JSON.stringify(reviews), {name: "summary"});
       if (summary.status !== "completed") throw new TerminalError(`Summarizer ${summary.status}`);
@@ -79,8 +83,44 @@ export const changeReview = restate.service({
 ```
 
 The runs execute concurrently in the handler's invocation, and each journals its own model calls and tool steps.
-To give each agent its own invocation, retries, and entry in the Restate UI, make it a [worker service](/harness/multi-agent#worker-services).
+To give each agent its own invocation, make it a [worker service](#worker-services).
 Runs that save to a conversation need a conversation each. See [Parallel runs](#parallel-runs).
+
+## Worker services
+
+Make each worker a service, and fan out typed calls from an orchestrator:
+
+```typescript {"CODE_LOAD::harness/src/multi_agent.ts#workers"} 
+export const researchWorker = restate.service({
+  name: "ResearchWorker",
+  handlers: {
+    *research(question: string) {
+      const result = yield* researcher.run(question);
+      if (result.status !== "completed") throw new TerminalError(`Research ${result.status}`);
+      return result.output;
+    },
+  },
+});
+
+export const researchReport = restate.service({
+  name: "ResearchReport",
+  handlers: {
+    *generate(topic: string) {
+      const plan = yield* planner.run(topic, {name: "planner"});
+      if (plan.status !== "completed") throw new TerminalError(`Planner ${plan.status}`);
+      const findings = yield* restate.all(
+        plan.output.questions.map((question) => restate.client(researchWorker).research(question)),
+      );
+      const report = yield* reportWriter.run(JSON.stringify({topic, findings}), {name: "writer"});
+      if (report.status !== "completed") throw new TerminalError(`Writer ${report.status}`);
+      return report.output;
+    },
+  },
+});
+```
+
+Each worker invocation has its own journal, retries, and entry in the Restate UI. Cancelling the orchestrator cancels the unfinished workers.
+If the workers are Virtual Objects, call each one under its own key, because Restate runs one exclusive handler per key at a time. The [peer review example](https://github.com/restatedev/ai-examples/blob/main/restate-harness/examples/src/lessons/15_peer_review_rpc.ts) calls each reviewer under the key `<review key>/<focus>`.
 
 ## Routing
 
@@ -110,7 +150,7 @@ export const supportRouter = restate.service({
 
 ## Review loop
 
-Run a writer and a reviewer in a bounded loop. Give each run in a handler a distinct `name`, so the approval signals of the runs stay apart:
+Run a writer and a reviewer in a bounded loop:
 
 ```typescript {"CODE_LOAD::harness/src/multi_agent.ts#loop"} 
 let code = "";
@@ -127,9 +167,7 @@ for (let i = 1; i <= 3; i++) {
 return code;
 ```
 
-Each input to the writer above repeats the earlier draft. Alternatively, run the loop in a Virtual Object and give each agent its own conversation, with its own `stateKey`, such as `new Conversation({stateKey: "writer"})`. The writer's input for a revision is then only the reviewer's feedback, and the writer finds its earlier drafts in its conversation history, as in the [evaluator-optimizer example](https://github.com/restatedev/ai-examples/blob/main/restate-harness/examples/src/lessons/05_evaluator_optimizer.ts). The same works across handlers: in the [peer review example](https://github.com/restatedev/ai-examples/blob/main/restate-harness/examples/src/lessons/15_peer_review_rpc.ts), `PeerAuthor.revise` sends only the reviews.
-
-Agents that run in parallel in separate invocations need separate object keys, because Restate runs one exclusive handler per key at a time. The peer review example calls each reviewer under the key `<review key>/<focus>`. To run agents in parallel within one handler, see [Parallel agents](#parallel-agents).
+Each input to the writer above repeats the earlier draft. Alternatively, run the loop in a Virtual Object and give each agent its own conversation, with its own `stateKey`, such as `new Conversation({stateKey: "writer"})`. The writer's input for a revision is then only the reviewer's feedback, and the writer's conversation history already contains its earlier drafts, as in the [evaluator-optimizer example](https://github.com/restatedev/ai-examples/blob/main/restate-harness/examples/src/lessons/05_evaluator_optimizer.ts). The same works across handlers: in the [peer review example](https://github.com/restatedev/ai-examples/blob/main/restate-harness/examples/src/lessons/15_peer_review_rpc.ts), `PeerAuthor.revise` passes only the reviews to the author agent.
 
 ## Racing
 
@@ -177,7 +215,7 @@ Interrupting the losing task cancels its model call and tools, and `restate.allS
 
 ## Conversations
 
-A [`Conversation`](/harness/sessions#conversation-history) accepts the messages of one run at a time. A run loads the conversation when it starts and [saves](/harness/sessions#saving-progress) while it runs and when it ends. Two runs that use one conversation at the same time in one handler, for example in `restate.all`, load the same version: the first one to save succeeds, and the other one throws `ConversationConflictError` at its next save, which fails the handler. The saved messages stay in state.
+A [`Conversation`](/harness/sessions#conversation-history) accepts the messages of one run at a time. Two runs that use one conversation at the same time in one handler, for example in `restate.all`, load the same version: the first one to [save](/harness/sessions#saving-progress) succeeds, and the other one throws `ConversationConflictError` at its next save, which fails the handler. The messages that the first run saved stay in the conversation.
 
 ### Parallel runs
 
@@ -212,7 +250,7 @@ export const tripSession = restate.object({
 });
 ```
 
-Each agent receives only its own earlier messages. The object preloads the metadata and summary keys of both conversations, so each run fetches only the chunks that it reads. See [Storage layout](/harness/sessions#storage-layout) for the keys that each conversation uses.
+Each run loads only its own conversation. The object preloads the metadata and summary keys of both conversations, so each run fetches only the chunks that it reads. See [Several conversations](/harness/sessions#several-conversations) for the keys that each conversation uses.
 
 ### Racing runs
 
@@ -240,4 +278,4 @@ export const racingSession = restate.object({
 
 - `load` returns the messages and the version. `append` saves the new messages if the version is unchanged.
 - The runs receive `messages` instead of the conversation, so the losing runs save nothing.
-- A run that receives `messages` doesn't store its [summaries](/harness/compaction#compaction-in-conversations) in the conversation. If other runs store summaries in it, `load` returns only the messages after the last summary, and the summary itself in `summary`. Runs that receive only `messages` don't see that summary.
+- A run that receives `messages` doesn't store its [summaries](/harness/compaction#compaction-in-conversations) in the conversation. If other runs store summaries in it, `load` returns only the messages after the last summary, and the summary itself in `summary`. The runs in this example receive only `messages`, so their model calls don't include that summary.

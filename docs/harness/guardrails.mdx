@@ -92,7 +92,7 @@ const assistant = agent<{role: "customer" | "admin"}>({
 
 To ask a person instead of rejecting, call `yield* ctx.approve(input, {question, details})` in a tool's `before` or in `beforeTool`, where `ctx` is the hook's second argument and `input` is the tool input to show the approver. Return a rejection if it returns `false`. See [Human approval](/harness/human-approval).
 
-`beforeStep(request, ctx)` runs before the model call of each step and changes that one request, for example to add retrieved documents. Unlike the other hooks, it doesn't change what the run records.
+`beforeStep(request, ctx)` runs before the model call of each step. Return `{messages}` to send other messages in that one request, for example with retrieved documents, or reject to skip the step's model call: the model receives the reason as a note before the next step. Unlike the other hooks, it doesn't change what the run records.
 Summary calls, such as the summary of a stopped run and compaction summaries, don't run `beforeStep`, so don't use it to remove sensitive data.
 
 ## Sensitive data
@@ -125,9 +125,9 @@ To keep data out of the journal, remove it inside the tool before the tool retur
 ## Writing hooks
 
 - **Return the decision.** A rejection or replacement that the hook builds but doesn't return has no effect.
-- **Reject by returning, not by throwing.** A thrown `TerminalError` means that the check itself failed, for example because a policy service is down. The model receives the error, except from `beforeSteering`, which drops the message, and from `afterRun` on a stopped or interrupted run, which fails the run. From `beforeTool` and `afterTool`, an error without its own code gets the code `guardrail_failed`. From a tool's own `before`, it gets `tool_failed`. Throw `AgentTerminalError` to fail the run. See [Error handling](/harness/error-handling).
+- **Reject by returning, not by throwing.** A thrown `TerminalError` reports that the check itself failed, and the model usually receives it as an error. See [What the model receives](/harness/error-handling#what-the-model-receives). Throw `AgentTerminalError` to fail the run.
 - **Return the same decision on replay.** Hooks run again when Restate replays the handler. Compute decisions deterministically, or inside `restate.run`, which journals the result.
-- **Don't modify the input.** Hooks receive the run's messages without a copy. Return a replacement instead.
+- **Don't modify what a hook receives.** Hooks receive the run's messages without a copy. Return a replacement instead.
 
 `beforeRun`, `beforeSteering`, and `afterRun` belong to the agent that starts the run. After a [handoff](/harness/sub-agents#sub-agents-and-handoffs), the target agent adds its own `beforeStep`, `beforeTool`, and `afterTool`, and the original agent's checks still run.
 A sub-agent that runs through `agentTool` uses only its own guardrails, so set them on the sub-agent.

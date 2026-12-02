@@ -8,21 +8,21 @@ A run's request to the model grows with each step as tool results accumulate, an
 
 - [Compaction](#compaction) replaces older messages with a summary.
 - [Tool result previews](#tool-result-previews) send the model only the beginning and the end of a large tool result.
-- The [context window](#context-window) setting sets when compaction starts, and shrinks a request that doesn't fit.
+- [`contextWindow`](#context-window) sets when compaction starts, and makes the run shrink a request that doesn't fit.
 
 ## Compaction
 
 Compaction replaces older messages with a summary in the requests sent to the model. It also applies to a single long run without a conversation, such as the [coding task example](https://github.com/restatedev/ai-examples/blob/main/restate-harness/examples/src/lessons/11_coding_agent.ts).
 
 Compaction is on by default. Before each model call, once the request exceeds `compaction.maxTokens`, the run replaces its older messages with a summary and keeps the newest messages that fit in `retainTokens`. Each summary costs at least one model call.
-Restate Harness can't read a model's context window, so the default `maxTokens` depends on [`contextWindow`](#context-window):
+The default `maxTokens` depends on [`contextWindow`](#context-window):
 
 | Agent setting | Default `maxTokens` |
 |---|---|
 | No `contextWindow` | 170,000 tokens. In a context window of 200,000 tokens, this leaves about 30,000 tokens for the reply. |
 | `contextWindow` | 90% of what the window leaves after the reply: `maxOutputTokens`, or 32,768 tokens when it's unset. For example, 870,508 tokens for a window of 1,000,000 tokens, and 150,508 tokens for a window of 200,000 tokens. |
 
-Set `contextWindow` for a model with a smaller context window. Set `compaction.maxTokens` to choose the threshold yourself, or `compaction: false` to turn compaction off:
+Set `compaction.maxTokens` to choose the threshold yourself, or `compaction: false` to turn compaction off:
 
 ```typescript {"CODE_LOAD::harness/src/sessions.ts#run_compaction"} 
 // Compacts at 85,708 tokens: 90% of what the window leaves after 32,768 tokens for the reply
@@ -62,7 +62,7 @@ Your instructions replace all of the default guidance, including the length limi
 
 The agent's model writes the summary, unless you set `compaction.model`, for example to a smaller model:
 
-- When the agent's model summarizes because the request exceeded `maxTokens`, the run sends its last request again with a request for the summary at the end, so the provider can serve the earlier messages from its [prompt cache](/harness/models#prompt-caching). A compaction before the run's first model call has no earlier request, so it uses a separate request.
+- When the agent's model summarizes because the request exceeded `maxTokens`, the run sends the instructions and tools of its last request with its current messages, and asks for the summary at the end, so the provider can serve the earlier messages from its [prompt cache](/harness/models#prompt-caching). A compaction before the run's first model call has no earlier request, so it uses a separate request.
 - Otherwise, the model receives the older messages and the earlier summary in a separate request. Restate Harness compares models by object, so a second `aiModel` for the same provider model also gets a separate request. To keep the cached request, leave out `compaction.model` or pass the agent's own model object.
 
 ### Compaction in conversations
@@ -90,9 +90,9 @@ export const compactedChat = restate.object({
 ```
 
 - The run stores the summary under `conversation/summary` at its next save. See [Storage layout](/harness/sessions#storage-layout). The next run starts from the summary and the messages after it, so it doesn't summarize the same messages again.
-- A run loads only the messages after the stored summary, so `result.messages` starts there. The object state keeps every message, so `page` still returns them all.
-- A truncation is never stored, so the next run summarizes again.
-- If storing the summary fails, for example because the summary is longer than 64,000 characters, it logs a warning and continues. The next run loads every message after the last stored summary.
+- A run loads only the messages after the stored summary, so `result.messages` starts there.
+- A truncation is never stored, so the next run loads the messages that the truncation dropped.
+- If storing the summary fails, for example because the summary is longer than 64,000 characters, the run logs a warning and continues. The next run loads every message after the last stored summary.
 - A later run can't read a [previewed tool result](#tool-result-previews) from a message that the stored summary replaced. The model receives the error code `unknown_ref`.
 
 ## Tool result previews
@@ -113,7 +113,7 @@ const crawler = agent({
 Restate Harness can't read the model's context window. Set `contextWindow` on the agent to the model's context window in tokens, for example `contextWindow: 128000`. Set it for a model with a context window under 200,000 tokens, because the default compaction threshold of 170,000 tokens doesn't fit such a window. For a model with a much larger window, such as 1,000,000 tokens, set it to start compaction later.
 
 `contextWindow` sets the default [`compaction.maxTokens`](#compaction). Before each model call, the run also shrinks a request that wouldn't fit together with the reply: it summarizes the older messages, or truncates them when `compaction` is `false`.
-For the reply, the run reserves `maxOutputTokens`, or 32,768 tokens when `maxOutputTokens` is unset. `contextWindow` must be greater than this reserve, so set `maxOutputTokens` for a model with a smaller context window.
+For the reply, the run reserves `maxOutputTokens`, or 32,768 tokens when `maxOutputTokens` is unset. `contextWindow` must be greater than this reserve, or `agent()` throws a `TypeError`, so set `maxOutputTokens` for a model with a smaller context window.
 
 If the provider reports a context overflow, the run shrinks the request once and sends it again. If the run can't shrink the request, or the new request overflows too, the run fails.
 `aiModel` recognizes an overflow only from HTTP `413` or the provider error code `context_length_exceeded`. Any other overflow error fails the run, so set `contextWindow` for providers that don't return these signals. A [custom model](/harness/models#custom-models) reports an overflow by throwing `ContextOverflowError`.

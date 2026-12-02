@@ -1,7 +1,7 @@
 // <start_test>
 import {afterAll, beforeAll, expect, it, vi} from "vitest";
 import {connect} from "@restatedev/restate-sdk-clients";
-import {RestateContainer, RestateTestEnvironment} from "@restatedev/restate-sdk-testcontainers";
+import {RestateTestEnvironment} from "@restatedev/restate-sdk-testcontainers";
 import {ticketDesk} from "../tools.js";
 import {fetchTicket} from "../services.js";
 
@@ -21,7 +21,8 @@ let env: RestateTestEnvironment;
 beforeAll(async () => {
   env = await RestateTestEnvironment.start({
     services: [ticketDesk],
-    container: () => new RestateContainer().alwaysReplay().disableRetries(),
+    alwaysReplay: true,
+    disableRetries: true,
   });
 }, 60_000);
 

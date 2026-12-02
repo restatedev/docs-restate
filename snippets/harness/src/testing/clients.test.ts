@@ -1,7 +1,7 @@
 // Runs the client snippets against a real Restate server with a fixture model.
 import {afterAll, beforeAll, expect, it, vi} from "vitest";
 import {connect, HttpCallError} from "@restatedev/restate-sdk-clients";
-import {RestateContainer, RestateTestEnvironment} from "@restatedev/restate-sdk-testcontainers";
+import {RestateTestEnvironment} from "@restatedev/restate-sdk-testcontainers";
 import {ask, askAndAttach, supportChat} from "../clients.js";
 
 vi.mock("@restatedev/harness/provider", async () => {
@@ -14,7 +14,8 @@ let env: RestateTestEnvironment;
 beforeAll(async () => {
   env = await RestateTestEnvironment.start({
     services: [supportChat],
-    container: () => new RestateContainer().alwaysReplay().disableRetries(),
+    alwaysReplay: true,
+    disableRetries: true,
   });
 }, 60_000);
 

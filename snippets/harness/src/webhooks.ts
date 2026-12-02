@@ -28,7 +28,10 @@ export const gitHubThread = restate.object({
     },
   },
   // Keep idempotency keys as long as GitHub allows manual redelivery
-  options: {idempotencyRetention: {days: 3}},
+  options: {
+    idempotencyRetention: {days: 3},
+    state: {preload: ["conversation/meta", "conversation/summary"]},
+  },
 });
 // <end_agent>
 

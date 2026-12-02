@@ -72,7 +72,7 @@ function signatureMatches(expected: string, received: string | undefined) {
 
 - **Verify the signature.** The handler receives the unmodified body as raw bytes, computes its HMAC with the webhook's secret, and compares the result with the `x-hub-signature-256` header. A terminal error with code `401` rejects the delivery: Restate doesn't retry the invocation, and in sync mode GitHub receives `401`. See [Write the handler](/services/invocation/webhooks#write-the-handler).
 - **Return immediately.** Senders wait only a few seconds for a response, for example 10 seconds for GitHub, while an agent run can take minutes. The handler sends the event to the agent and doesn't wait for the run.
-- **Deduplicate deliveries.** The idempotency key from the `x-github-delivery` header makes Restate start one run per delivery, also when GitHub delivers the event again.
+- **Deduplicate deliveries.** The idempotency key from the `x-github-delivery` header makes Restate start one run per delivery, also when you redeliver the event from GitHub.
 - **Skip bot events.** The handler ignores deliveries whose sender is a bot. This includes the agent's own comments when it posts them through a GitHub App: each of its comments is an `issue_comment` event too, which would otherwise start another run.
 
 ## Run the agent per issue
@@ -97,7 +97,10 @@ export const gitHubThread = restate.object({
     },
   },
   // Keep idempotency keys as long as GitHub allows manual redelivery
-  options: {idempotencyRetention: {days: 3}},
+  options: {
+    idempotencyRetention: {days: 3},
+    state: {preload: ["conversation/meta", "conversation/summary"]},
+  },
 });
 ```
 
@@ -112,9 +115,9 @@ An event for an issue whose run is still in progress waits until the run ends. T
 
 1. Register the deployment that contains `GitHubWebhook` and `GitHubThread`, and set `GITHUB_WEBHOOK_SECRET` in its environment.
 2. In Restate Cloud, [create an incoming webhook](/services/invocation/webhooks#create-a-webhook) for `GitHubWebhook/receive`. Either delivery mode works: GitHub accepts any `2xx` response, and the handler returns well within GitHub's 10 seconds. In sync mode, GitHub's delivery log shows rejected deliveries.
-3. In your repository settings, add a webhook with the webhook URL, the content type `application/json`, and the same secret. Select the **Issues** and **Issue comments** events. GitHub also sends **Issue comments** events for comments on pull requests. See [Configure webhook senders](/services/invocation/webhooks#github).
+3. In your repository settings, add a webhook with the webhook URL, the content type `application/json`, and the same secret. Select the **Issues** and **Issue comments** events. GitHub also sends **Issue comments** events for comments on pull requests, so the agent answers those too. See [Configure webhook senders](/services/invocation/webhooks#github).
 
-To test locally, send signed deliveries to the Restate ingress at `http://localhost:8080/GitHubWebhook/receive`.
+To test locally, send signed deliveries to the Restate ingress at `http://localhost:8080/restate/call/GitHubWebhook/receive`.
 
 ## Other senders
 

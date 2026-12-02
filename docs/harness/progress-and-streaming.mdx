@@ -26,11 +26,10 @@ const result = yield* auditor.run(request, {
 | `steering`, `steering-rejected` | A steering message that the run accepted or rejected |
 | `handoff` | A [handoff](/harness/sub-agents#sub-agents-and-handoffs) to another agent |
 | `compaction` | A summarized or truncated request, or a summary that failed |
-| `error-note` | An error or a `beforeRun` or `beforeStep` rejection that the model received as a note instead of failing the run |
+| `error-note` | An error or a guardrail rejection that the model received as a note instead of failing the run |
 
-On replay, the run delivers the same events again. Use journaled operations in `onProgress`, such as the one-way send in the example, so a replay doesn't publish an event twice.
-The run waits for `onProgress` before it continues, so start slow work with a one-way send instead of waiting for it.
-The [progress feed lesson](https://github.com/restatedev/harness/blob/main/packages/examples/src/lessons/16_progress_feed.ts) implements the `ProgressFeed` object that clients subscribe to.
+The run waits for `onProgress` before it continues, and on replay it delivers the same events again. Publish each event with a journaled one-way send, as in the example, so the run doesn't wait for subscribers and a replay doesn't publish an event twice.
+The [progress feed lesson](https://github.com/restatedev/ai-examples/blob/main/restate-harness/examples/src/lessons/16_progress_feed.ts) implements the `ProgressFeed` object that clients subscribe to.
 
 A `tool` reports partial progress with `context.progress(value)`. The context of an `asyncTool` has no `progress`:
 
@@ -86,13 +85,13 @@ Until then, the chunks exist only in the memory of the service process.
 
 | Situation | Result |
 |---|---|
-| The process crashes, or the provider fails with a retryable error, during the stream | The model call has no journaled response, so Restate runs it again from the beginning. `onChunk` receives a new `start` for the same step, followed by the complete text. |
+| The process crashes, or the provider fails with a retryable error, during the stream | The model call has no journaled response, so Restate runs it again from the beginning. `onChunk` receives a new `start` for the same step, followed by the text of the new attempt. |
 | The process crashes after the response is journaled | On replay, Restate returns the journaled response without calling the provider. `onChunk` receives no events for that step. |
 | A client disconnects during the stream and reconnects | Restate has no chunks to resend. The client receives only what your handler stores or sends, such as progress events or the run's result. |
 
 ### Chunk events
 
-- A step can receive several `start` events, one per attempt. When a `start` arrives, discard the text of the step's earlier attempt.
+- When a `start` arrives for a step, discard the text of the step's earlier attempt.
 - `finish` means that the provider stream ended. It doesn't confirm that the run accepted the response or that Restate journaled it. Steering can still discard the response after `finish` arrives. If the stream fails, is interrupted, or ends early, for example at the provider's content filter, or if the response doesn't match the `output` schema, no `finish` arrives.
 - Chunks arrive before the run checks the response. Text that the run discards later has already reached `onChunk`, for example output that doesn't match the `output` schema, an answer that `afterRun` rejects, or a response that steering discards. If a [guardrail](/harness/guardrails) must check text before users see it, don't stream that text.
 - Text and reasoning stream, but tool call arguments don't. With `output`, the `text-delta` events contain the raw JSON text.
@@ -102,9 +101,8 @@ Until then, the chunks exist only in the memory of the service process.
 
 - `onChunk` runs inside the journaled model call, not in the handler, so it can't use Restate operations such as state, service calls, or signals. Write chunks directly to a system outside Restate, such as a WebSocket or a pub/sub service.
 - `aiModel` waits for each `onChunk` call before it reads the next chunk, so a slow callback slows down the model call.
-- An error thrown from `onChunk` fails the attempt, and Restate [retries](/harness/models#retries) the model call, unless the error is a `TerminalError`.
-- `onChunk` belongs to the model, not to a run, and receives only the step number. Chunks from runs that share the model arrive at the same callback, which can't tell them apart.
+- An error thrown from `onChunk` fails the attempt, and Restate [retries](/harness/models#retries) the model call. A `TerminalError` fails the run instead.
+- `onChunk` belongs to the model, not to a run. Runs that share the model deliver their chunks to the same callback, and nothing in the second argument identifies the run.
 
-For updates that a client must receive after a crash or a reconnect, use [progress events](#progress-events).
-They follow the journal, and `onProgress` runs in the handler, so it can store or send each event with a journaled operation. Progress events report steps and tool calls, not the model's text.
-The [AG-UI lesson](https://github.com/restatedev/harness/blob/main/packages/examples/src/lessons/18_ag_ui.ts) stores AG-UI events, built from progress events, in object state, so a client that reconnects receives the conversation so far and then follows the run in progress.
+For updates that a client must receive after a crash or a reconnect, use [progress events](#progress-events): `onProgress` runs in the handler, so it can store or send each event with a journaled operation. Progress events report steps and tool calls, not the model's text.
+The [AG-UI lesson](https://github.com/restatedev/ai-examples/blob/main/restate-harness/examples/src/lessons/18_ag_ui.ts) stores AG-UI events, built from progress events, in object state, so a client that reconnects receives the conversation so far and then follows the run in progress.

@@ -5,7 +5,6 @@ icon: "microchip"
 ---
 
 Restate Harness journals each model call as one durable step with its own retry policy.
-Creating a model adapter requires no credentials, so importing your services has no side effects.
 
 | Model | Adapter |
 |---|---|
@@ -52,12 +51,11 @@ Some failures can't be fixed by retrying, such as a missing API key, a feature t
 `aiModel` fails these calls immediately, and `run` throws a `TerminalError`. For a rejected request, the error code is the provider's HTTP status code.
 A request that is longer than the model's context window is the exception: the run shrinks its context and sends the request once more. See [Context window](/harness/compaction#context-window).
 
-A response that the model can fix goes back to the model instead: an empty reply, a reply stopped by a content filter, a reply that announces tool calls without making any, or text longer than `maxOutputChars`.
-Restate Harness discards the reply, adds a note with the reason, and starts the next step. A reply cut off at the [reply limit](#reply-limit) fails the run instead. See [Error handling](/harness/error-handling#model-call-failures).
+A response that the model can fix, such as an empty reply or one stopped by a content filter, goes back to the model as a note instead of being retried. A reply cut off at the [reply limit](#reply-limit) fails the run instead. See [Model call failures](/harness/error-handling#model-call-failures).
 
 ## Reply limit
 
-`maxOutputTokens` on the agent limits the tokens of each model reply. When it's unset, requests carry no limit, and the AI SDK provider chooses one:
+`maxOutputTokens` on the agent limits the tokens of each model reply, including compaction summaries that the agent's model writes, but not the summary of a stopped or interrupted run. When it's unset, Restate Harness leaves it out of the request, and the AI SDK provider chooses the limit:
 
 | Provider | Limit when `maxOutputTokens` is unset |
 |---|---|
@@ -66,8 +64,7 @@ Restate Harness discards the reply, adds a note with the reason, and starts the 
 | `@ai-sdk/amazon-bedrock` | The default of the model's API, because the request carries no limit. For Claude with a thinking budget (`reasoningConfig: {type: "enabled", budgetTokens}`), the provider sets the budget plus 4,096. |
 | `@ai-sdk/gateway` | Vercel AI Gateway chooses the limit |
 
-A reply cut off at the limit fails the run with an `AgentTerminalError`, because a new attempt would most likely be cut off too. Set `maxOutputTokens` when you expect long replies. A cut-off reply can also mean that the model is looping.
-See [Model call failures](/harness/error-handling#model-call-failures) for what the run keeps of a cut-off reply.
+A reply cut off at the limit fails the run, so set `maxOutputTokens` when you expect long replies. See [Model call failures](/harness/error-handling#model-call-failures).
 
 ## Prompt caching
 
@@ -88,7 +85,7 @@ const thinkingModel = aiModel({
 ```
 
 For OpenAI, set `reasoningEffort`. For Gemini, set `thinkingConfig`.
-OpenAI counts reasoning tokens toward the [reply limit](#reply-limit). If you set `maxOutputTokens`, leave room for the reasoning.
+Reasoning tokens count toward the [reply limit](#reply-limit): with `aiModel`, a reply whose output tokens, reasoning included, reach `maxOutputTokens` counts as cut off. If you set `maxOutputTokens`, leave room for the reasoning.
 
 `aiModel` keeps the model's reasoning and sends it back on later requests, across the steps of a run and the runs of a conversation.
 Don't edit the stored reasoning: providers reject reasoning that was changed.
@@ -107,7 +104,7 @@ OpenAI structured output uses strict mode, which requires every property in the 
 - Use `.nullable()` instead of `.optional()` in an `output` schema.
 - For open-ended keys, such as `z.record()` or `.passthrough()`, pass `providerOptions: {openai: {strictJsonSchema: false}}`.
 
-Restate Harness still validates each tool's input against its Zod schema and the final answer against the `output` schema.
+With `strictJsonSchema: false`, Restate Harness still validates the final answer against the `output` schema.
 
 ## Token usage
 

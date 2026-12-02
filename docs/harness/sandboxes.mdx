@@ -112,12 +112,10 @@ function* openSandbox(): restate.Operation<SandboxRef> {
 }
 ```
 
-- **One run at a time.** Restate runs one exclusive handler per key, so one run uses the sandbox at a time, without a lock.
-- **The reference in state.** The handler stores the reference as soon as it has one, so the next request finds the sandbox even if this request fails. The `finally` block suspends the sandbox when the run completes, fails with a terminal error, or is cancelled. If you [kill](/services/invocation/managing-invocations#kill) the invocation, `finally` doesn't run and the compute keeps running, so the next `resume` reuses it or starts new compute. Set a timeout at your provider, so that compute that nobody suspends stops.
-- **No retries for commands.** `runCommand` sets `retry: {maxAttempts: 1}`, because running a command twice can have a different effect. After a failure, the model receives the error and can inspect the sandbox. A crash before the result is journaled still runs the command again.
+- **One run at a time.** Restate runs one exclusive handler per key at a time, so only one run uses the sandbox at a time, without a lock of your own.
+- **The reference in state.** The handler stores the reference as soon as it has one, so the next request finds the sandbox even if this request fails. The `finally` block suspends the sandbox when the run completes, fails with a terminal error, or is cancelled. If you [kill](/services/invocation/managing-invocations#kill) the invocation, `finally` doesn't run and the compute keeps running, so the next `resume` reuses it or starts new compute. Set a timeout at your provider, so that the provider stops compute that no request suspends.
+- **No retries for commands.** After a failed command, the model receives the error and can inspect the sandbox. A crash before the result is journaled still runs the command again.
 - **Files, not processes.** Suspending stops the processes in the sandbox. Start long-running processes again in a later request.
-
-`close` deletes the sandbox and the conversation.
 
 To provision the sandbox only for runs that use it, acquire it in the first sandbox tool call instead of at the start of the request. The [reference architecture](/ai/reference-architecture) does this, and lets parallel tool calls wait for one acquisition.
 
@@ -129,4 +127,4 @@ A request that provisions its own sandbox shouldn't use a [conversation](/harnes
 
 ## Providers
 
-The reference architecture implements this lifecycle for Modal. A Modal Volume per agent keeps the files, and each turn that uses the sandbox mounts the Volume in new Sandbox compute. See its [Modal provider](https://github.com/restatedev/ai-examples/blob/main/restate-harness/reference-architecture/packages/libs/core/src/sandbox/modal-provider.ts) and its [sandbox documentation](https://github.com/restatedev/ai-examples/blob/main/restate-harness/reference-architecture/docs/sandboxes.md), which covers retries, cancellation, and how to add a provider.
+The reference architecture implements this lifecycle for Modal. A Modal Volume per agent keeps the files, and each run that uses the sandbox mounts the Volume in new Sandbox compute. See its [Modal provider](https://github.com/restatedev/ai-examples/blob/main/restate-harness/reference-architecture/packages/libs/core/src/sandbox/modal-provider.ts) and its [sandbox documentation](https://github.com/restatedev/ai-examples/blob/main/restate-harness/reference-architecture/docs/sandboxes.md), which covers retries, cancellation, and how to add a provider.

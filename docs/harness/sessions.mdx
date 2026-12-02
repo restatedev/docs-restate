@@ -5,7 +5,7 @@ icon: "comments"
 ---
 
 A run starts without history unless you pass one. To continue a conversation across requests, run the agent in a [Virtual Object](/foundations/services#virtual-object) and store the conversation under the object's key. To decide whether an agent needs a conversation, see [Choose a service or a Virtual Object](/harness/agents#choose-a-service-or-a-virtual-object).
-To keep a long conversation within the model's context window, see [Compaction and context window](/harness/compaction).
+To keep a long conversation within the model's context window, see [Context and compaction](/harness/compaction).
 
 ## Conversation history
 
@@ -35,8 +35,8 @@ export const chatSession = restate.object({
 - Each object key has its own conversation, so `ChatSession/bob` and `ChatSession/alice` are separate.
 - Restate runs one exclusive handler per key at a time, so the runs of a session never interleave.
 - A shared handler such as `history` can read the turn that is running. See [Saving progress](#saving-progress).
-- Read the history from a shared handler with `page(from, limit)`, which returns up to `limit` messages (default 100, at most 1000) and `next`, the offset of the following page. For a `from` that isn't a nonnegative integer, or a `limit` that isn't an integer from 1 to 1000, `page` throws a `TypeError`, which Restate retries, so validate the values that clients send. Call `history` with `{}` for the first page, then pass `next` as `from` in subsequent requests until the page is empty.
-- `state.preload` lists the conversation's metadata and summary keys, so each invocation receives only those keys from Restate and fetches the chunks that it reads, instead of the whole conversation. See [Lazy state](#lazy-state).
+- Read the history from a shared handler with `page(from, limit)`, which returns up to `limit` messages (default 100, at most 1000) and `next`, the offset of the following page. For a `from` that isn't a nonnegative integer, or a `limit` that isn't an integer from 1 to 1000, `page` throws a `TypeError`, which Restate retries, so reject invalid values from clients with a `TerminalError` before you call `page`. Call `history` with `{}` for the first page, then pass `next` as `from` in subsequent requests until the page is empty.
+- `state.preload` keeps Restate from sending the whole conversation to each invocation. See [Lazy state](#lazy-state).
 
 ## Saving progress
 
@@ -54,7 +54,7 @@ Error notes and answers that `afterRun` rejects are never saved.
 When a terminal error fails the run, including a cancellation of the invocation, the run saves what it recorded before it rethrows the error:
 
 - Each unfinished tool call gets a `cancelled` result with the reason.
-- A note follows the turn, so the next run's model knows what happened:
+- A note follows the turn and gives the next run's model the reason:
 
   ```json
   {"source": "agent-runtime", "type": "run-failed", "message": "The model is unavailable"}
@@ -68,7 +68,7 @@ The run saves no note when:
 - **The run ends before `beforeRun` accepts its input**, for example because `beforeRun` throws `AgentTerminalError`, or because the invocation is cancelled while `beforeRun` runs. The run saves nothing, not even its input.
 - **The run fails with `ConversationConflictError`.** Another run changed the conversation, so another save would fail too.
 
-The run saves its input with its first save. If a client sends the same request again after a failure, the conversation gets a new turn after the failed one. To retry a request without adding a turn, send it with an [idempotency key](/services/invocation/http#using-an-idempotency-key). Restate keeps the result of a request with an idempotency key for the idempotency retention period, one day by default.
+The run saves its input with its first save. If a client sends the same request again after a failure, the conversation gets a new turn after the failed one. To retry a request without adding a turn, send it with an idempotency key. See [Long runs](/harness/clients#long-runs).
 
 A [killed](/services/invocation/managing-invocations#kill) invocation runs no more code, so tool calls that it saved can stay without results. The next run gives each of them a `cancelled` result, which says that the call was interrupted and may have taken effect. Cancel instead of killing when you can: a cancelled run closes its calls itself, with the reason.
 
@@ -117,10 +117,10 @@ export const aiSession = restate.object({
 - Each load, save, and `page` call reads `conversation/meta` first, and each load also reads `conversation/summary`, so preload both.
 - Add other small keys that the handlers read on most invocations, such as `active`, which the `steer` and `interrupt` handlers read on the [steering page](/harness/steering).
 - With a list of keys to preload, reads of several keys in one handler can return values from different moments. A shared handler that reads related keys must read them in an order that keeps them consistent, or store them in one key. The [AG-UI example](https://github.com/restatedev/ai-examples/blob/main/restate-harness/examples/src/lessons/18_ag_ui.ts) does both.
-- Each chunk read is a round trip to Restate. Loading the conversation reads each chunk that holds messages after the last summary.
+- Each chunk read is a round trip to Restate.
 - On AWS Lambda and other platforms without bidirectional streaming, each read of a key that isn't preloaded suspends the invocation, which replays when Restate sends the requested state.
 
-A list of keys to preload requires Restate 1.8 or later. You can also set `state` per handler in `options.handlers`. `state: {preload: false}` preloads no keys, and the deprecated `enableLazyState: true` is equivalent to it. See [State](/services/configuration#state) in the service configuration.
+A list of keys to preload requires Restate 1.8 or later. You can also set `state` per handler in `options.handlers`. `state: {preload: false}` preloads no keys. See [State](/services/configuration#state) in the service configuration.
 
 ## Manual storage
 

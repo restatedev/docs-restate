@@ -7,7 +7,7 @@ icon: "user-check"
 A tool that needs approval doesn't run until a person decides.
 While the run waits, Restate suspends the invocation, at the latest after the inactivity timeout of one minute by default. A wait of days doesn't keep the invocation running in your service, and the wait has no default time limit.
 
-## Tool approval
+## Require approval for a tool
 
 Mark the tool with `needsApproval: true`:
 
@@ -57,14 +57,7 @@ export const ticketApproval = restate.service({
 });
 ```
 
-`notifyReviewer` is a mock for your review system's notification API:
-
-```typescript {"CODE_LOAD::harness/src/services.ts#notify_reviewer"} 
-export async function notifyReviewer(request: ApprovalRequest) {
-  // Replace this mock with your review system's notification API.
-  console.log("Review requested:", request);
-}
-```
+`notifyReviewer` stands for your review system's notification API.
 
 Use `invocationId` and `signalName` together as an idempotency key for the notification, since a crash before Restate journals its result can cause it to be sent again.
 Each approval request has its own signal name, so the review system can return decisions independently when several tool calls need approval.
@@ -132,7 +125,7 @@ const timedSupport = agent({
 The review system sends its decision to the same `approve` handler shown above.
 You can also use `onHumanApproval` to call an approval service with `restate.client` instead of waiting for a signal.
 
-## Approval tool
+## Let the model ask for approval
 
 `humanApprovalTool` lets the model ask a yes or no question:
 
@@ -147,4 +140,4 @@ const planner = agent({
 `onApproval` receives the request, with the model's question in `question`.
 The tool runs in the background: the model receives a pending result, and the decision in a later step. To block a specific tool until a person approves it, use `needsApproval` on that tool.
 
-A tool's `before` guardrail or the agent's `beforeTool` hook can also ask for approval with `yield* ctx.approve(input, {question, details})`, where `ctx` is the hook's second argument. See [Guardrails](/harness/guardrails).
+A tool's `before` guardrail or the agent's `beforeTool` hook can also ask for approval with `yield* ctx.approve(input, {question, details})`, where `ctx` is the hook's second argument. `approve` returns the decision, so return a rejection when it returns `false`. See [Guardrails](/harness/guardrails).

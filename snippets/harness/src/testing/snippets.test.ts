@@ -2,7 +2,7 @@
 import {createHmac} from "node:crypto";
 import {afterAll, beforeAll, expect, it, vi} from "vitest";
 import {connect} from "@restatedev/restate-sdk-clients";
-import {RestateContainer, RestateTestEnvironment} from "@restatedev/restate-sdk-testcontainers";
+import {RestateTestEnvironment} from "@restatedev/restate-sdk-testcontainers";
 import type {ApprovalRequest} from "@restatedev/harness";
 import {support, ticketTriage} from "../agents.js";
 import {ticketApproval} from "../approval.js";
@@ -31,7 +31,8 @@ let env: RestateTestEnvironment;
 beforeAll(async () => {
   env = await RestateTestEnvironment.start({
     services: [support, ticketTriage, ticketApproval, aiSession, chatSession, compactedChat, customSummaryChat, manualChat, supportRouter, racingAgents, racingSession, tripSession, hotelBooking, refunds, refundClaims, changeReview, gitHubWebhook, gitHubThread, codingSession, skilledWriter],
-    container: () => new RestateContainer().alwaysReplay().disableRetries(),
+    alwaysReplay: true,
+    disableRetries: true,
   });
 }, 60_000);
 
