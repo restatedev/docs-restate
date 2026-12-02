@@ -1,0 +1,54 @@
+---
+title: "Multi-agent"
+description: "Compose agents in code, over service calls, or within a single run."
+icon: "users"
+---
+
+Multi-agent systems built with Restate Harness are ordinary Restate code. Your handler decides the control flow, and each agent run journals its model calls and the durable steps of its tools, and returns a result.
+
+## Patterns
+
+| Approach | Use | Each agent runs as | See |
+|---|---|---|---|
+| Your code decides the flow | Several agents in one handler | A step in one invocation | [Agents in workflows](/harness/workflows) |
+| Agents run independently, with their own retries | One Restate service per agent, called with `restate.client` | A separate invocation | [Worker services](#worker-services) |
+| The model delegates a subtask | `agentTool(subAgent, {description})` | A tool call with a new conversation | [Sub-agents](/harness/sub-agents#sub-agents-and-handoffs) |
+| The model splits work across copies of itself | `forkAgentTool({description})` | A tool call with the conversation so far | [Forks](/harness/sub-agents#forks) |
+| The model transfers the conversation | `handoff(specialist)` | The same run, continued by another agent | [Handoffs](/harness/sub-agents#sub-agents-and-handoffs) |
+
+## Worker services
+
+Make each worker a service, and fan out typed calls from an orchestrator:
+
+```typescript {"CODE_LOAD::harness/src/multi_agent.ts#workers"} 
+export const researchWorker = restate.service({
+  name: "ResearchWorker",
+  handlers: {
+    *research(question: string) {
+      const result = yield* researcher.run(question);
+      if (result.status !== "completed") throw new TerminalError(`Research ${result.status}`);
+      return result.output;
+    },
+  },
+});
+
+export const researchReport = restate.service({
+  name: "ResearchReport",
+  handlers: {
+    *generate(topic: string) {
+      const plan = yield* planner.run(topic, {name: "planner"});
+      if (plan.status !== "completed") throw new TerminalError(`Planner ${plan.status}`);
+      const findings = yield* restate.all(
+        plan.output.questions.map((question) => restate.client(researchWorker).research(question)),
+      );
+      const report = yield* reportWriter.run(JSON.stringify({topic, findings}), {name: "writer"});
+      if (report.status !== "completed") throw new TerminalError(`Writer ${report.status}`);
+      return report.output;
+    },
+  },
+});
+```
+
+Each worker invocation has its own journal, retries, and entry in the Restate UI. Cancelling the orchestrator cancels the unfinished workers.
+To run the researchers in the orchestrator's invocation instead, see [Parallel agents](/harness/workflows#parallel-agents).
+Agents can also exchange messages this way: the [peer review example](https://github.com/restatedev/ai-examples/blob/main/restate-harness/examples/src/lessons/15_peer_review_rpc.ts) passes drafts and reviews between an author object and reviewer objects.
