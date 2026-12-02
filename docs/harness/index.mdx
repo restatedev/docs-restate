@@ -1,0 +1,117 @@
+---
+title: "Restate Harness"
+sidebarTitle: "Overview"
+description: "Build durable AI agents in TypeScript with Restate Harness."
+icon: "book-open"
+---
+
+Restate Harness (`@restatedev/harness`) is a TypeScript agent harness built on Restate's durable execution.
+You define the model, instructions, and tools, then run the agent in a Restate service handler while Restate Harness manages the loop.
+Your agents, tools, and workflows share one runtime. They call each other reliably and suspend while they wait for work or human input, and you can inspect their execution in the Restate UI.
+Restate Harness is a thin layer over Durable Execution, [Durable Coroutines](/develop/ts/concurrent-tasks#durable-coroutines), [Virtual Objects](/foundations/services#virtual-object), and durable service calls, so you can customize it or use its source to build your own.
+
+## How it works
+
+You define an agent once, at module scope, with `agent()`, and a handler runs it with `yield* agent.run(input)`:
+
+```typescript {"CODE_LOAD::harness/src/agents.ts#overview"} 
+const assistant = agent({
+  model,
+  instructions: "Answer support questions briefly.",
+  maxSteps: 6,
+});
+
+export const support = restate.service({
+  name: "Support",
+  handlers: {
+    *ask(question: string) {
+      const result = yield* assistant.run(question);
+      if (result.status !== "completed") return result.output ?? result.reason;
+      return result.output;
+    },
+  },
+});
+```
+
+Each request to `Support/ask` starts a run: a loop of model calls and the tool calls that the model requests.
+The handler controls everything around the run, such as where the conversation is stored, who approves tool calls, and what happens with the result.
+
+<img src="/img/harness/harness-architecture.svg" alt="HTTP clients, SDK clients, webhooks, and Kafka send requests to the Restate Server, which invokes the handler in your service that runs agent.run(). The handler calls the LLM, tools, and a sandbox." />
+
+If you interrupt the run or cancel the invocation, Restate Harness cancels the run's unfinished tool calls.
+
+## Features
+
+| Feature | Description |
+|---|---|
+| [Models](/harness/models) | OpenAI, Anthropic, Amazon Bedrock, Google, and other Vercel AI SDK providers, or your own client. Includes retries, prompt caching, reasoning, and token usage. |
+| [Typed output](/harness/agents#typed-output) | Final answers validated against a Zod schema |
+| [Tools](/harness/tools) | Async functions with journaled results, and generator functions that compose Restate operations |
+| [Restate services as tools](/harness/service-tools) | Handlers of your Restate services that the model calls, each call as a durable invocation |
+| [MCP servers](/harness/mcp) | The tools of an MCP server, loaded in a handler |
+| [Tool search](/harness/code-mode#tool-search) | Tools that stay hidden until the model searches for them, for large tool catalogs |
+| [Code mode](/harness/code-mode) | JavaScript programs that call several tools in a sandbox |
+| [Background tools](/harness/tools#background-tools) | Tool calls that run while the model continues |
+| [Skills](/harness/skills) | Instructions that the model loads when a task needs them, defined in code or loaded from files |
+| [Sandboxes](/harness/sandboxes) | A pattern for tool calls that run in a provider's sandbox, with files that stay across the requests of a session |
+| [Sessions](/harness/sessions) | Conversation history per Virtual Object key, stored in chunks |
+| [Clients](/harness/clients) | Requests over HTTP or the TypeScript client, results of long runs, and errors |
+| [Webhooks](/harness/webhooks) | A pattern for agent runs started by GitHub, Linear, Slack, and other systems that send webhooks |
+| [Context and compaction](/harness/compaction) | Summaries, tool result previews, and truncation for long runs and conversations |
+| [Human approval](/harness/human-approval) | Tool calls that wait for a person's decision, even days later |
+| [Guardrails](/harness/guardrails) | Checks and redaction for input, tool calls, tool output, and answers |
+| [Steering and interruption](/harness/steering) | New input for a running agent, or a stop with a summary |
+| [Progress and streaming](/harness/progress-and-streaming) | Run events and model text for clients |
+| [Agents in workflows](/harness/workflows) | Chains, parallel agents, worker services, routing, review loops, and races in your own code |
+| [Sub-agents, handoffs, and forks](/harness/sub-agents) | Agents that the model delegates to, transfers the conversation to, or forks |
+| [Limits](/harness/agents#limits) | Maximum steps and tool calls per run, nesting depth, and the size of each reply and output |
+| [Error handling](/harness/error-handling) | Errors that the model receives, and errors that fail the run |
+| [Testing](/harness/testing) | Fixture models and forced replay against a real Restate Server |
+
+## Key concepts
+
+| Term | Meaning |
+|---|---|
+| Agent definition | Reusable configuration of a model, instructions, tools, and policies. One definition serves many runs. |
+| Run | One execution of an agent, from the input to a completed, stopped, or interrupted result, or to an error. |
+| Step | One model call within a run, together with the tool calls that the model requested. |
+| Tool call | A request from the model to execute one tool with a specific input. |
+| Conversation | The messages accumulated across runs: user messages, assistant messages, and tool calls with their results. |
+| Session | A group of runs that share a conversation, usually stored under a [Virtual Object](/foundations/services#virtual-object) key. |
+| Invocation | One durable execution of a Restate handler. An invocation can contain several runs. |
+
+## Build with a coding agent
+
+The [Restate plugin](/develop/ai-assistant) adds skills for Restate Harness and the Restate SDKs to your coding agent, and connects the Restate documentation MCP server.
+
+<CodeGroup>
+```shell Claude Code
+/plugin marketplace add restatedev/skills
+/plugin install restatedev@restatedev-plugin
+```
+```shell Codex
+codex plugin marketplace add restatedev/skills
+```
+```shell Other agents
+npx skills add restatedev/skills
+```
+</CodeGroup>
+
+For Codex and other agents, finish the setup in [Develop with AI](/develop/ai-assistant).
+
+## Next steps
+
+<CardGroup cols={2}>
+<Card title="Quickstart" icon="rocket" href="/ai-quickstart">
+    Run a weather agent on a local Restate Server.
+</Card>
+<Card title="Tutorial" icon="github" href="https://github.com/restatedev/ai-examples/tree/main/restate-harness/examples">
+    Follow the numbered lessons, from one agent to multi-agent workflows.
+</Card>
+<Card title="Agent reference architecture" icon="code" href="https://github.com/restatedev/ai-examples/tree/main/restate-harness/reference-architecture">
+    Explore a complete TypeScript agent with human approvals, sandboxed tools, sub-agents, memory, and schedules.
+</Card>
+<Card title="Production checklist" icon="list-check" href="/harness/production-checklist">
+    Review the settings to change before you run agents in production.
+</Card>
+</CardGroup>
