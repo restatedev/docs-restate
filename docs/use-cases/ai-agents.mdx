@@ -1,111 +1,174 @@
 ---
 title: "AI Agents"
-description: "Build resilient, observable AI agents that recover from failures and handle complex multi-step tasks."
+description: "Run long-running AI agents that recover every step after failures, wait for people without a running process, and share one runtime with the sessions and workflows around them."
 icon: "robot"
 ---
 
-## Durable Agents and Workflows
+Agents in production run for hours or days, call tools with side effects, wait for approvals, and start work in other agents and workflows.
+Restate is a durable runtime for these agents and for everything around them: the agent loop, the sessions that queue messages, the sub-agents, and the workflows that the agent starts all run on one system.
 
-Restate automatically handles the reliability challenges of AI agents:
+You can build agents on Restate in three ways:
+- **[Restate Harness](/harness):** an open-source TypeScript agent harness built natively on durable execution
+- **[Agent SDK integrations](/ai#agent-sdk-integrations):** keep the Vercel AI SDK, OpenAI Agents SDK, Google ADK, Pydantic AI, or LangChain
+- **[Your own agent loop](/ai#build-your-own-harness):** write the loop in any language with a Restate SDK
+
+## What you can build
+
+Restate fits agents that run longer than a request, wait for people or events, or run next to many other agents:
+
+- **Coding agents:** long-running sessions with their own sandbox, where the user gives feedback, approves actions, and steers or stops the work
+- **Software factories:** a GitHub or Linear [webhook](/services/invocation/webhooks) starts a pipeline in which one agent triages the issue, another writes the change, and a third reviews it
+- **Research agents:** runs that take hours and fan out to sub-agents
+- **Agent platforms:** a company-wide platform that connects agents, MCP servers, model gateways, and internal APIs through durable service calls, with concurrency limits per team or tenant
+- **Chat bots:** many concurrent conversations, each with its own history, where users can steer or interrupt the agent while it runs
+- **Always-on agents:** background agents that schedules, webhooks, and messages start, and that use no resources while they wait
+
+## Recover every step after a failure
+
+Restate records every model call, tool result, and signal in the journal of the agent's invocation.
+After a crash or a deploy, the agent continues after the last step that finished:
 
 <img src="/img/usecases/agents/durable-execution-animation-agents.gif" alt="Durable AI Agent Execution" />
 
-- **Automatically retry transient errors** like rate limits and network failures
-- **Persist steps** (LLM calls, tools) and recover previous progress after failures  
-- **Suspend long-running agents** when idle to save costs
+- **No repeated work:** completed model calls aren't sent again, so you don't pay twice for them, and the agent stays on the path it took
+- **Fine-grained recovery:** recording a step adds only milliseconds, so parallel tool calls, guardrail checks, sub-agents, and the tool calls inside a [code mode](/harness/code-mode) program are each recovered on their own
+- **Automatic retries:** transient errors such as rate limits and network failures are retried
 
-## Plugs into Popular SDKs
+## Build with Restate Harness or your agent SDK
 
-Restate works independently of any SDK and specific AI stack, but its lightweight programming abstraction integrates easily into many popular SDKs. A few lines turn your agent into a durable agent.
+Restate Harness runs the agent loop in a Restate handler and journals each step.
+The agent SDK integrations make the model calls and tool calls of your existing framework durable steps.
 
-```typescript {"CODE_LOAD::ts/src/usecases/agents/weather-agent.ts#here"} 
+<CodeGroup>
+```typescript Restate Harness {"CODE_LOAD::harness/src/agents.ts#overview"} 
+const assistant = agent({
+  model,
+  instructions: "Answer support questions briefly.",
+  maxSteps: 6,
+});
+
+export const support = restate.service({
+  name: "Support",
+  handlers: {
+    *ask(question: string) {
+      const result = yield* assistant.run(question);
+      if (result.status !== "completed") return result.output ?? result.reason;
+      return result.output;
+    },
+  },
+});
+```
+```typescript Vercel AI SDK {"CODE_LOAD::ts/src/usecases/agents/weather-agent.ts#here"} 
 const model = wrapLanguageModel({
   model: openai("gpt-4o"),
   middleware: durableCalls(restateContext, { maxRetryAttempts: 3 }),
 });
 ```
+</CodeGroup>
 
-Works with [Vercel AI SDK](/ai/sdk-integrations/vercel-ai-sdk), [OpenAI](/ai/sdk-integrations/openai-agents-sdk), and [others](/ai#agent-sdk-integrations).
+The durability, queuing, and flow control come from Restate, so Restate Harness itself is a thin layer.
+You can change its loop with hooks, or build your own harness on the same primitives and keep the rest of your application.
 
-## Human-in-the-Loop and Workflow Patterns
+Restate also integrates with the [Vercel AI SDK](/ai/sdk-integrations/vercel-ai-sdk), [OpenAI Agents SDK](/ai/sdk-integrations/openai-agents-sdk), and [others](/ai#agent-sdk-integrations).
 
-Restate's workflows-as-code and building blocks make it easy to reliably implement:
+## Steer, interrupt, and approve running agents
+
+Long-running agents need input while they run:
 
 <CardGroup cols={3}>
-    <Card title="Human Approval" icon="user-check" href="/ai/patterns/human-in-the-loop">
-        Durable waiting for human decisions with crash-proof timeouts
+    <Card title="Steering and interrupts" icon="hand" href="/harness/steering">
+        Send new input to a running agent, or stop it with a summary. Restate keeps the signal until the agent reads it.
     </Card>
-    <Card title="Parallelization" icon="arrows-split-up-and-left" href="/ai/patterns/parallelization">
-        Speed up multi-step workflows with recoverable parallel tasks
+    <Card title="Human approval" icon="user-check" href="/harness/human-approval">
+        Wait days for an approval. Restate suspends the agent and resumes it when the decision arrives, also after a new deploy.
     </Card>
-    <Card title="Sub-workflows" icon="sitemap" href="/ai/patterns/tools">
-        Break complex agents into smaller, specialized workflows
-    </Card>
-    <Card title="Multi-agent Orchestration" icon="users-gear" href="/ai/patterns/multi-agent">
-        Coordinate specialized agents with reliable communication
-    </Card>
-    <Card title="Compensation Patterns" icon="arrow-rotate-left" href="/guides/sagas">
-        Automatically undo previous actions when later steps fail
-    </Card>
-    <Card title="And much more" icon="stars" href="/ai">
-        Build agents that can be paused, modified, and resumed during execution
+    <Card title="Sub-agents and forks" icon="sitemap" href="/harness/sub-agents">
+        Delegate to sub-agents in the same process or as separate services. An interrupt stops all nested agents.
     </Card>
 </CardGroup>
 
-## Observability and Debugging
+## Combine agents with workflows
 
-See all ongoing executions with detailed journals of agent steps:
+Restate's workflows-as-code and building blocks let you implement agent patterns in your own code:
+
+<CardGroup cols={3}>
+    <Card title="Parallelization" icon="arrows-split-up-and-left" href="/ai/patterns/parallelization">
+        Run tasks in parallel and recover each of them on its own
+    </Card>
+    <Card title="Workflows as tools" icon="diagram-subtask" href="/harness/service-tools">
+        Let the model call your Restate services and workflows as durable invocations
+    </Card>
+    <Card title="Multi-agent orchestration" icon="users-gear" href="/ai/patterns/multi-agent">
+        Coordinate specialized agents with reliable communication
+    </Card>
+    <Card title="Compensation" icon="arrow-rotate-left" href="/guides/sagas">
+        Undo previous actions when a later step fails
+    </Card>
+    <Card title="Agents in workflows" icon="route" href="/harness/workflows">
+        Chains, routing, review loops, and races in your own code
+    </Card>
+    <Card title="And much more" icon="stars" href="/ai">
+        Browse the AI patterns and integrations
+    </Card>
+</CardGroup>
+
+## Run the control plane on the same runtime
+
+An agent is one part of your application. Restate also runs the control plane around it, so you don't need a separate queue, workflow engine, or session database:
+
+<Frame>
+<img src="/img/usecases/agents/end-to-end.png" alt="Application Structure"/>
+</Frame>
+
+- **Sessions:** a [Virtual Object](/foundations/services#virtual-object) stores the conversation per key and runs one request per key at a time. Messages that arrive during a turn wait in the session's queue.
+- **Events and schedules:** [webhooks](/services/invocation/webhooks) from GitHub, Linear, or Slack, Kafka events, and [delayed calls](/develop/ts/service-communication#delayed-messages) start agent runs. [Idempotency keys](/services/invocation/http#using-an-idempotency-key) deduplicate repeated requests.
+- **Concurrency limits:** [flow control](/services/flow-control) caps how many agent invocations run at once, for example per tenant, which puts a ceiling on model and API spend
+- **Reliable calls:** agents, tools, and workflows call each other through durable service calls, and Restate suspends the caller while it waits
+
+## Observe and control running agents
+
+The Restate UI shows the journal of every agent, session, and workflow, including each model call and tool call as it happens:
 
 <Frame>
 <img src="/img/usecases/agents/observability.png" alt="AI Agent Execution Trace" />
 </Frame>
 
-- **Complete execution timeline**: Every LLM call and tool execution
-- **Debug failed agents**: Inspect exactly where and why agents failed
-- **Agent control**: Pause, resume, restart agents during development and production
+- **Debug failed agents:** inspect where and why a run failed
+- **Control executions:** [pause, resume, cancel, or restart](/services/invocation/managing-invocations) agents during development and in production
+- **Manage deployments:** see which agents and workflows are registered and which version each invocation runs on
 
-## End-to-End Resilient Applications
+## Deploy and scale
 
-Agents are just a part of your application. Restate covers the plumbing around your agents:
-<Frame>
-<img src="/img/usecases/agents/end-to-end.png" alt="Application Structure"/>
-</Frame>
-- **Queuing, state, session management**: Built-in primitives for reliable agent coordination
-- **Cost and concurrency control**: Cap how many agent invocations run at once with [flow control](/services/flow-control), putting a ceiling on LLM and API spend
-- **Deterministic workflows**: Complement agents with structured business logic  
-- **Reliable asynchronous tasks**: Handle background work and inter-service communication
-
-## Flexible Deployments and Scalability
-
-Restate's durable execution runtime lets you run your durable code where you want at the scale you want:
+Restate's durable execution runtime lets you run your agents where you want at the scale you want:
 <img src="/img/usecases/agents/ai-app-layout.png" alt="Application Structure"/>
 
-- **Scale to millions** of concurrent agent executions
+- **Scale to many concurrent sessions:** each session has its own state and queue, and suspended agents use no compute
 - **Deploy your agents** on FaaS or containers
-- **Choose where Restate runs**: [Compare Restate Cloud, Restate BYOC, and self-hosted Restate](/hosting/overview)
+- **Choose where Restate runs:** [compare Restate Cloud, Restate BYOC, and self-hosted Restate](/hosting/overview)
 
-## Getting Started
+## Get started
 
-<Card title="Agent Reference Architecture" icon="robot" href="https://github.com/restatedev/ai-examples/tree/main/restate-harness/reference-architecture" horizontal>
-    Explore a complete TypeScript implementation that combines durable turns, human approvals, tools, memory, and schedules.
-</Card>
-
-<CardGroup cols={3}>
+<CardGroup cols={2}>
   <Card title="Quickstart" icon="rocket" href="/ai-quickstart">
-    Set up Restate and run your first agent
+    Run a weather agent built with Restate Harness on a local Restate Server
   </Card>
-  <Card title="AI recipes" icon="pen" href="/ai">
-    Build durable agents, chatbots, and multi-agent systems
+  <Card title="Restate Harness" icon="book-open" href="/harness">
+    See how Restate Harness works, and find the page for each feature
   </Card>
-  <Card title="AI Examples" icon="code" href="https://github.com/restatedev/ai-examples">
+  <Card title="Agent reference architecture" icon="code" href="/ai/reference-architecture">
+    Explore a complete agent with human approvals, sandboxed tools, sub-agents, memory, and schedules
+  </Card>
+  <Card title="AI examples" icon="github" href="https://github.com/restatedev/ai-examples">
     Explore templates, examples, and SDK integrations
   </Card>
 </CardGroup>
 
+The [Restate plugin](/develop/ai-assistant) adds skills for Restate Harness and the Restate SDKs to your coding agent. In Claude Code:
 
-<Note>
-    Use the [Restate skills](https://github.com/restatedev/skills) to migrate your existing agents to Restate
-</Note>
+```shell
+/plugin marketplace add restatedev/skills
+/plugin install restatedev@restatedev-plugin
+```
 
 <Info>
     Questions? Join our community on [Discord](https://discord.restate.dev) or [Slack](https://slack.restate.dev).

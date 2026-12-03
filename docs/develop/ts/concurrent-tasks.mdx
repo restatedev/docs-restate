@@ -146,7 +146,7 @@ npm install @restatedev/restate-sdk-gen
 
 Call `execute(ctx, operation)` from your handler to run a coroutine. It returns a promise with the result, so you can await it alongside your existing handler logic. This works in Services, Virtual Objects, and Workflows:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines_exec.ts#execute"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines_exec.ts#execute"} 
 import * as sdk from "@restatedev/restate-sdk";
 import * as restate from "@restatedev/restate-sdk-gen";
 
@@ -167,7 +167,7 @@ Coroutines use TypeScript generators (`function*`). Use `gen` to describe a rout
 
 This coroutine loads a user, then their orders:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#routine"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#routine"} 
 type UserSummary = { name: string; orderCount: number };
 
 function loadUserSummary(userId: string): Operation<UserSummary> {
@@ -197,7 +197,7 @@ Call coroutine operations such as `run`, `sleep`, and `spawn` from inside the ge
 
 Use `spawn` to start a coroutine and get a `Task<T>` representing its result. This handler starts one coroutine per user and uses `all` to collect their results in input order:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines_exec.ts#execute_parallel"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines_exec.ts#execute_parallel"} 
 summaries: async (ctx: sdk.Context, userIds: string[]) =>
   restate.execute(ctx, restate.gen(function* () {
     const tasks = userIds.map((id) => restate.spawn(loadUserSummary(id)));
@@ -231,7 +231,7 @@ Use these combinators inside a coroutine. They accept futures from durable opera
 
 `all` returns results in input order. If an input fails, it throws that error. This example runs two side effects concurrently:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#all"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#all"} 
 const user = restate.run(() => fetchUser(userId), { name: "fetch-user" });
 const orders = restate.run(() => fetchOrders(userId), {
   name: "fetch-orders",
@@ -243,7 +243,7 @@ const [userData, orderList] = yield* restate.all([user, orders]);
 
 `race` returns the first result or throws the first error. To also identify which branch finished, use [`select`](#identify-which-branch-finished-first):
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#race"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#race"} 
 const tasks = userIds.map((id) => restate.spawn(loadUserSummary(id)));
 const first = yield* restate.race(tasks);
 ```
@@ -252,7 +252,7 @@ const first = yield* restate.race(tasks);
 
 `any` returns the first successful result, even if other inputs fail. If every input fails, it throws an `AggregateError` containing their errors:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#any"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#any"} 
 const tasks = userIds.map((id) => restate.spawn(loadUserSummary(id)));
 const firstSuccessful = yield* restate.any(tasks);
 ```
@@ -261,7 +261,7 @@ const firstSuccessful = yield* restate.any(tasks);
 
 `allSettled` waits for every input and returns its outcome in input order. Each entry has either `status: "fulfilled"` and a `value`, or `status: "rejected"` and a `reason`:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#all_settled"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#all_settled"} 
 const tasks = userIds.map((id) => restate.spawn(loadUserSummary(id)));
 const results = yield* restate.allSettled(tasks);
 ```
@@ -270,7 +270,7 @@ const results = yield* restate.allSettled(tasks);
 
 `select` returns the `tag` and `future` of the first branch to finish. The tag is the key you gave that branch: `"first"` or `"second"` in this example. Switch on `winner.tag` to handle each branch, then yield its future to retrieve the result or throw its error:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#select"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#select"} 
 const winner = yield* restate.select({
   first: restate.spawn(loadUserSummary(firstId)),
   second: restate.spawn(loadUserSummary(secondId)),
@@ -289,7 +289,7 @@ switch (winner.tag) {
 
 Inside a coroutine, use `select` with a durable timer to limit how long you wait for a result. Here, `budgetSeconds` sets the timeout, and `winner.tag` is `"done"` when the summary finishes first, or `"timeout"` when the timer finishes first:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#timeout"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#timeout"} 
 const summary = restate.spawn(loadUserSummary(userId));
 const winner = yield* restate.select({
   done: summary,
@@ -309,7 +309,7 @@ Use `contextLocal` to share values such as a request ID or tenant with nested he
 
 Define the storage at module scope, then read and write it inside generator code. This helper reads the request ID before calling an external audit service:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#context_local"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#context_local"} 
 const requestId = restate.contextLocal<string>("unknown");
 
 function loadAuditedSummary(userId: string): Operation<UserSummary> {
@@ -323,7 +323,7 @@ function loadAuditedSummary(userId: string): Operation<UserSummary> {
 
 Inside the main coroutine, set the request ID from the input before spawning the coroutines:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#context_handler"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#context_handler"} 
 requestId.set(id);
 const tasks = userIds.map((userId) =>
   restate.spawn(loadAuditedSummary(userId))
@@ -365,7 +365,7 @@ After interrupting, yield the task and handle its error to let its cleanup run. 
 
 In this example, the task records an audit entry in `finally` before the caller catches the interruption:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#interrupt_cleanup"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#interrupt_cleanup"} 
 const work = restate.gen(function* () {
   try {
     yield* restate.sleep({ minutes: 1 });
@@ -389,7 +389,7 @@ try {
 
 Use a stop channel to let a coroutine finish its current work and return partial results. This worker checks for a stop before each summary:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#stop_worker"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#stop_worker"} 
 function summarizeUntilStopped(
   userIds: string[],
   stop: restate.Channel<void>
@@ -411,7 +411,7 @@ function summarizeUntilStopped(
 
 `next.tag` identifies whether the stop request or delay finished first. The main coroutine below sends a stop when `winner.tag` is `"timeout"`, then yields the worker so it can finish:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#stop_handler"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#stop_handler"} 
 const stop = restate.channel<void>();
 const worker = restate.spawn(summarizeUntilStopped(userIds, stop));
 const winner = yield* restate.select({
@@ -463,7 +463,7 @@ npm install @restatedev/restate-sdk @restatedev/restate-sdk-gen
 
 Use the coroutine package's `service` helper to define generator handlers. `Operation<T>` describes the handler's result type, and `yield*` waits for a durable operation and retrieves its result:
 
-```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#basic"}
+```typescript {"CODE_LOAD::ts/src/develop/durable_coroutines.ts#basic"} 
 export const userService = restate.service({
   name: "UserService",
   handlers: {
