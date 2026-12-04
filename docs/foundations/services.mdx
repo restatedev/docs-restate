@@ -4,17 +4,17 @@ description: Understanding Restate's three service types and when to use each
 icon: "box"
 ---
 
-Restate provides three service types optimized for different use cases. In TypeScript, you can also use session objects: Virtual Objects that store their state in a SQL database per key.
+Restate provides three service types optimized for different use cases. In TypeScript and Python, you can also use session objects: Virtual Objects that store their state in a SQL database per key.
 
 ## Service types comparison
 
-| | **Basic Service** | **Virtual Object** | **Session Object** (TypeScript) | **Workflow**                                              |
+| | **Basic Service** | **Virtual Object** | **Session Object** (TypeScript, Python) | **Workflow**                                              |
 |---|---|---|---|-----------------------------------------------------------|
 |**What**| Independent stateless handlers | Stateful entity with a unique key | Virtual Object with a SQL database per key | Multi-step processes that execute exactly-once per ID                                       |
 | **State** | None | Isolated per object key | SQL database, isolated per object key | Isolated per workflow instance                            |
 | **Concurrency** | Unlimited parallel execution | Single writer per key (+ concurrent readers) | Single writer per key (+ concurrent views) | Single `run` handler per ID (+ concurrent shared handlers) |
 | **Key Features** | Durable execution, service calls | Built-in K/V state, single-writer consistency | SQL queries, transactions, sends that commit with a transaction | Workflow promises, shared handlers, lifecycle management           |
-| **Best For** | ETL, sagas, parallelization, background jobs | User accounts, shopping carts, agents, state machines, stateful event processing | Per-key data you query with SQL, such as ledgers, order histories, and agent memory | Approvals, onboarding workflows, multi-step flows         |
+| **Best For** | Durable agent tools, one-shot/stateless tasks, ETL, sagas, parallelization, background jobs | Conversational agents, user accounts, shopping carts, state machines, stateful event processing | Agents with SQL memory, agents on third-party harnesses, ledgers, order histories | Workflows with human approval, onboarding workflows, multi-step flows |
 
 ## Basic Service
 Basic Services group related handlers as callable endpoints.
@@ -115,7 +115,7 @@ func (SubscriptionService) Add(ctx restate.Context, req SubscriptionRequest) err
 - Scale horizontally with high concurrency
 - No shared state between requests
 
-**Use for:** API calls, sagas, background jobs, task parallelization, ETL operations.
+**Use for:** Durable tools that AI agents call, API calls, sagas, background jobs, task parallelization, ETL operations.
 
 ## Virtual Object
 
@@ -218,12 +218,13 @@ func (ShoppingCartObject) GetTotal(ctx restate.ObjectSharedContext) (float64, er
 
 <img src="/img/foundations/services/queue.png" alt="Virtual Objects"/>
 
-**Use for:** Modeling entities like user accounts, shopping carts, chat sessions, AI agents, state machines, or any business entity needing persistent state.
+**Use for:** Conversational AI agents that keep a conversation per session key, and entities like user accounts, shopping carts, state machines, or any business entity needing persistent state.
 
 ## Session Object
 
-Session objects are Virtual Objects where each key has its own SQLite-compatible database. They are available in TypeScript through the `@restatedev/sessions` library.
+Session objects are Virtual Objects where each key has its own SQLite-compatible database. They are available in TypeScript through the `@restatedev/sessions` library, and in Python through the `restate.sessions` module of the SDK.
 
+<CodeGroup>
 ```typescript TypeScript {"CODE_LOAD::sessions/src/wallet.ts#define"} 
 import * as restate from "@restatedev/sessions";
 
@@ -253,17 +254,42 @@ export const wallet = restate.sessionObject({
   },
 });
 ```
+```python Python {"CODE_LOAD::python-sessions/src/session_objects.py#define"} 
+import restate
+from restate import sessions
+
+wallet = sessions.SessionObject(
+    "Wallet",
+    # Creates each key's database. Each migration runs once per key.
+    migrations=["CREATE TABLE payments (id TEXT PRIMARY KEY, amount INTEGER NOT NULL)"],
+)
+
+
+@wallet.handler
+async def deposit(ctx: sessions.SessionContext, payment: dict) -> None:
+    await ctx.db.execute(
+        "INSERT OR IGNORE INTO payments (id, amount) VALUES (?, ?)",
+        [payment["id"], payment["amount"]],
+    )
+
+
+@wallet.view
+async def balance(ctx: sessions.ViewContext) -> int:
+    row = await ctx.db.get("SELECT coalesce(sum(amount), 0) AS balance FROM payments")
+    return int(row["balance"] or 0) if row else 0
+```
+</CodeGroup>
 
 **Characteristics:**
-- SQL database per object key, stored in Restate's state, up to 10 GiB
+- SQL database per object key, stored in Restate's state
 - Handlers run one at a time per key and are the only ones that write
 - Views read committed data concurrently with handlers
 - No journal replay: a new attempt runs the handler from its first line against the committed database, so handlers must be safe to run more than once
 - No K/V state, durable steps, timers, or awakeables
 
-**Use for:** Per-key data that you query, filter, or aggregate with SQL, such as ledgers, order histories, or the memory of an AI agent.
+**Use for:** AI agents that store their memory per user in tables they query with SQL, and other per-key data that you query, filter, or aggregate, such as ledgers or order histories.
 
-See [Session objects](/develop/ts/session-objects) for details.
+See the [TypeScript](/develop/ts/session-objects) and [Python](/develop/python/session-objects) documentation for details.
 
 ## Workflow
 
@@ -390,7 +416,7 @@ func (SignupWorkflow) Click(ctx restate.WorkflowSharedContext, secret string) er
 - Shared handlers run concurrently with the `run` handler to resolve workflow promises, query state, or wait for workflow events
 - Optimized APIs for workflow interaction and lifecycle management
 
-**Use for:** Processes requiring interaction capabilities like approval flows, user onboarding, multi-step transactions, and complex orchestration.
+**Use for:** Agent workflows that pause for human approval, and other processes requiring interaction capabilities like approval flows, user onboarding, multi-step transactions, and complex orchestration.
 
 
 ## Choosing the right service type
@@ -399,7 +425,7 @@ func (SignupWorkflow) Click(ctx restate.WorkflowSharedContext, secret string) er
 
 **Use Virtual Objects** to model stateful entities.
 
-**Use Session Objects** in TypeScript to model stateful entities whose state you want to query with SQL.
+**Use Session Objects** in TypeScript or Python to model stateful entities whose state you want to query with SQL.
 
 **Use Workflows** for multi-step processes that execute exactly-once and require interaction.
 

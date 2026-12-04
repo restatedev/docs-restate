@@ -1,0 +1,234 @@
+---
+title: "Session objects"
+description: "Give each key of a Virtual Object its own SQL database with restate.sessions."
+icon: "table"
+---
+
+A session object is a [Virtual Object](/foundations/services#virtual-object) where each key has its own SQLite-compatible database, available as `ctx.db`. Restate stores the database in the object's state, so you don't run a separate database server. You still get the guarantees of a Virtual Object: one writer per key, retries, and durable calls to other services.
+
+Use a session object when you want to query, filter, or aggregate the state of a key with SQL.
+
+<Info>
+Session objects are part of the Python SDK in the `restate.sessions` module. They require:
+- Restate Server 1.8 or later.
+- `restate-sdk` 1.5.5 or later, on Python 3.11 or later.
+</Info>
+
+<Note>
+Session objects are different from the [conversation sessions](/harness/sessions) of the Restate Harness, which store an agent's conversation in key-value state.
+</Note>
+
+## Define a session object
+
+Create a `sessions.SessionObject` with a name and the `migrations` that create each key's database. Then register handlers that write to the database with `@obj.handler`, and views that read from it with `@obj.view`:
+
+```python {"CODE_LOAD::python-sessions/src/session_objects.py#define"} 
+import restate
+from restate import sessions
+
+wallet = sessions.SessionObject(
+    "Wallet",
+    # Creates each key's database. Each migration runs once per key.
+    migrations=["CREATE TABLE payments (id TEXT PRIMARY KEY, amount INTEGER NOT NULL)"],
+)
+
+
+@wallet.handler
+async def deposit(ctx: sessions.SessionContext, payment: dict) -> None:
+    await ctx.db.execute(
+        "INSERT OR IGNORE INTO payments (id, amount) VALUES (?, ?)",
+        [payment["id"], payment["amount"]],
+    )
+
+
+@wallet.view
+async def balance(ctx: sessions.ViewContext) -> int:
+    row = await ctx.db.get("SELECT coalesce(sum(amount), 0) AS balance FROM payments")
+    return int(row["balance"] or 0) if row else 0
+```
+
+- **Handlers** run one at a time per key, like the exclusive handlers of a Virtual Object. Only handlers can write to the database.
+- **Views** run concurrently with handlers and with each other, and only read. A view reads a snapshot of the database as it was committed when the view's invocation started.
+
+A name is either a handler or a view, not both. The handler or view name defaults to the function name. To set a different name or other handler options, such as `inactivity_timeout` or `ingress_private`, use `@obj.handler(...)` or `@obj.view(...)` with arguments.
+
+Add session objects to your app together with your other services, and [serve the app](/develop/python/serving) like any other Restate app:
+
+```python {"CODE_LOAD::python-sessions/src/session_objects.py#serve"} 
+app = restate.app([wallet, notifier])
+```
+
+Then [register the deployment](/services/versioning#registering-a-deployment) and call the handlers and views over HTTP, like any other Virtual Object:
+
+```bash
+curl localhost:8080/Wallet/alice/deposit --json '{"id": "p1", "amount": 100}'
+curl localhost:8080/Wallet/alice/balance
+```
+
+## Query the database
+
+`ctx.db` runs SQL statements with `?` parameters:
+
+```python {"CODE_LOAD::python-sessions/src/session_objects.py#database"} 
+db_examples = sessions.SessionObject(
+    "DbExamples",
+    migrations=["CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"],
+)
+
+
+@db_examples.handler
+async def run(ctx: sessions.SessionContext) -> dict:
+    # Run statements that return no rows
+    await ctx.db.execute("INSERT INTO notes (text) VALUES (?)", ["Buy milk"])
+
+    # All rows, as dicts keyed by column name
+    notes = await ctx.db.query("SELECT id, text FROM notes ORDER BY id")
+
+    # The first row, or None
+    first = await ctx.db.get("SELECT text FROM notes ORDER BY id LIMIT 1")
+
+    # Rows as lists, in column order
+    rows = await ctx.db.values("SELECT id, text FROM notes")
+
+    return {"notes": notes, "first": first, "rows": rows}
+```
+
+Values are returned as `None`, `int`, `float`, `str`, or `bytes`. Booleans you pass as parameters are stored as `0` or `1`. Give an expression a column name with `AS`.
+
+Outside a transaction, each statement commits on its own and is durable once its call returns. Calls to `ctx.db` run one at a time, in the order you make them.
+
+An SQL error, such as an invalid statement or a constraint violation, raises `sessions.SqlError`. It is a [`TerminalError`](/develop/python/error-handling), because a retry would fail in the same way. Catch it to handle the error, for example a `UNIQUE` violation.
+
+## Group writes in a transaction
+
+Use `async with ctx.db.transaction() as tx` to commit several statements together. The transaction commits when the body ends and rolls back when the body raises. Inside the body, use `tx` instead of `ctx.db`. This `withdraw` handler checks the balance of an account and records the withdrawal in one transaction:
+
+```python {"CODE_LOAD::python-sessions/src/session_objects.py#transaction"} 
+@account.handler
+async def withdraw(ctx: sessions.SessionContext, payment: dict) -> str:
+    async with ctx.db.transaction() as tx:
+        if await tx.get("SELECT 1 FROM payments WHERE id = ?", [payment["id"]]):
+            return "already processed"
+
+        row = await tx.get("SELECT coalesce(sum(amount), 0) AS balance FROM payments")
+        if row is None or row["balance"] < payment["amount"]:
+            raise restate.TerminalError("Insufficient funds")
+
+        await tx.execute(
+            "INSERT INTO payments (id, amount) VALUES (?, ?)",
+            [payment["id"], -payment["amount"]],
+        )
+        # Sent only if the transaction commits
+        tx.send(notify, f"{ctx.key} withdrew {payment['amount']}")
+    return "ok"
+```
+
+Messages you send with `tx.send` are sent after the transaction commits, exactly once, and never if it rolls back. The SDK stores them with the commit, so a crash after the commit doesn't lose them.
+
+Each commit is one round trip to Restate. Group related writes in one transaction to make them atomic and to reduce the number of round trips.
+
+## Make handlers safe to retry
+
+Session object handlers don't use Restate's [journal replay](/foundations/key-concepts#durable-execution). Restate starts a new attempt after a crash, after a retryable error, and when a suspended handler resumes because a call it waits on completed. Each attempt runs the handler from its first line, against the database as the previous attempts committed it. An error, terminal or not, doesn't undo what the handler already committed.
+
+Write handlers so that they are safe to run more than once. Record an ID that is the same on every attempt together with your writes, such as a payment ID from the input or `ctx.request.id`, and check for it before writing. The `deposit` and `withdraw` handlers on this page do this with the primary key of the `payments` table.
+
+| Operation | What happens when a new attempt runs it again |
+| --- | --- |
+| `ctx.db` | Runs again against the committed database. |
+| `ctx.call` | Makes a new call, unless it has an idempotency key. With a key, it attaches to the call of the earlier attempt and returns its result. |
+| `ctx.send` | Sends again, unless it has an idempotency key. With a key, Restate drops the duplicate. |
+| `tx.send` | Sent once, after its transaction commits. If a new attempt runs the transaction body again, it commits a new transaction with new sends, unless the body checks whether it already ran. |
+
+## Call other services
+
+Use `ctx.call` for request-response calls and `ctx.send` for one-way messages. Pass the handler function and its input. Pass an idempotency key so that a retry of the handler doesn't repeat the call. Build the key from the request ID and the purpose of the call:
+
+```python {"CODE_LOAD::python-sessions/src/session_objects.py#calls"} 
+orders = sessions.SessionObject(
+    "Orders",
+    migrations=["CREATE TABLE orders (id TEXT PRIMARY KEY, amount INTEGER)"],
+)
+
+
+@orders.handler
+async def place(ctx: sessions.SessionContext, order: dict) -> str:
+    # A call with an idempotency key: a retry gets the result of the first call
+    status = await ctx.call(
+        withdraw,
+        {"id": order["id"], "amount": order["amount"]},
+        key=ctx.key,
+        idempotency_key=f"{ctx.request.id}:withdraw",
+    )
+
+    await ctx.db.execute(
+        "INSERT OR IGNORE INTO orders (id, amount) VALUES (?, ?)",
+        [order["id"], order["amount"]],
+    )
+
+    # A one-way message, sent again on a retry unless it has an idempotency key
+    ctx.send(
+        notify,
+        f"Order {order['id']} placed",
+        idempotency_key=f"{ctx.request.id}:notify",
+    )
+    return status
+```
+
+For Virtual Objects and workflows, pass the object key or workflow ID with `key`. For services, omit it. `ctx.send` also accepts a `delay`. Restate remembers idempotency keys for the target's idempotency retention, one day by default.
+
+An idempotency key identifies one call. If a handler makes the same call several times, include something in the key that distinguishes them.
+
+You can await calls and database operations concurrently, with `asyncio.gather` or `asyncio.wait`.
+
+## Run long operations
+
+Restate shuts down an attempt when it receives nothing from it for the [inactivity timeout](/services/configuration), one minute by default. The next attempt runs the handler from the start. Wrap work that may take longer, such as a call to an LLM, in `async with ctx.working()`. While it runs, the SDK sends Restate a heartbeat every 20 seconds:
+
+```python {"CODE_LOAD::python-sessions/src/session_objects.py#working"} 
+summarizer = sessions.SessionObject(
+    "Summarizer",
+    migrations=["CREATE TABLE summaries (text TEXT NOT NULL)"],
+)
+
+
+@summarizer.handler
+async def summarize(ctx: sessions.SessionContext, text: str) -> str:
+    # Keeps the attempt alive while the model call runs
+    async with ctx.working():
+        summary = await call_model(f"Summarize: {text}")
+    await ctx.db.execute("INSERT INTO summaries (text) VALUES (?)", [summary])
+    return summary
+```
+
+Don't wait on Restate calls inside `ctx.working()`: outside it, a handler that waits on a call suspends and releases its process, and inside it, the process stays busy for as long as the call takes. If you shorten Restate's inactivity timeout, also shorten the heartbeat interval with the `RESTATE_SESSIONS_HEARTBEAT` environment variable, in milliseconds.
+
+## Evolve the schema
+
+`migrations` is an ordered list. A migration is an SQL statement, or an async function that receives the transaction, for example to migrate data. The first handler that uses a key's database applies the migrations.
+
+To change the schema, append a new migration. Each key's database runs it once:
+
+```python {"CODE_LOAD::python-sessions/src/session_objects.py#schema_evolution"} 
+notes = sessions.SessionObject(
+    "Notes",
+    migrations=[
+        "CREATE TABLE notes (text TEXT NOT NULL)",
+        # Added later: runs once on each key's database, existing or new
+        "ALTER TABLE notes ADD COLUMN created_at INTEGER",
+    ],
+)
+
+
+@notes.handler
+async def add(ctx: sessions.SessionContext, text: str) -> None:
+    await ctx.db.execute(
+        "INSERT INTO notes (text, created_at) VALUES (?, unixepoch())", [text]
+    )
+```
+
+Never change or remove a migration that has already run.
+
+## Limitations
+
+Session objects have no key-value state, durable steps (`ctx.run`), timers, awakeables, or durable promises. Put that logic in a regular Virtual Object, service, or workflow, and call it from the session object.
