@@ -1,0 +1,259 @@
+---
+title: "Session objects"
+description: "Give each key of a Virtual Object its own SQL database with the @restatedev/sessions library."
+icon: "table"
+---
+
+A session object is a [Virtual Object](/foundations/services#virtual-object) where each key has its own SQLite-compatible database, available as `ctx.db`. Restate stores the database in the object's state, so you don't run a separate database server. You still get the guarantees of a Virtual Object: one writer per key, retries, and durable calls to other services.
+
+Use a session object when you want to query, filter, or aggregate the state of a key with SQL. Each key's database can grow to 10 GiB.
+
+<Info>
+Session objects are provided by the [`@restatedev/sessions`](https://www.npmjs.com/package/@restatedev/sessions) library, which is currently on version 0.x. It requires:
+- Restate Server 1.8 or later.
+- Node.js 24 or later, on macOS (arm64) or Linux with glibc (x64 or arm64).
+- Version 1.18.2 of the Restate TypeScript SDK, which the library pins and re-exports because it relies on SDK internals.
+</Info>
+
+<Note>
+Session objects are different from the [conversation sessions](/harness/sessions) of the Restate Harness, which store an agent's conversation in key-value state.
+</Note>
+
+## Install the library
+
+`@restatedev/sessions` re-exports the Restate TypeScript SDK, so you import services, Virtual Objects, workflows, and session objects from the same package:
+
+```bash
+npm install @restatedev/sessions
+```
+
+## Define a session object
+
+Define a session object with `restate.sessionObject`. It takes a name, a `schema` that creates each key's database, `handlers` that write to the database, and `views` that read from it:
+
+```typescript {"CODE_LOAD::sessions/src/wallet.ts#define"} 
+import * as restate from "@restatedev/sessions";
+
+type Payment = { id: string; amount: number };
+
+export const wallet = restate.sessionObject({
+  name: "Wallet",
+  // Creates each key's database. Each step runs once per key.
+  schema: [
+    "CREATE TABLE payments (id TEXT PRIMARY KEY, amount INTEGER NOT NULL)",
+  ],
+  handlers: {
+    deposit: async (ctx, payment: Payment) => {
+      await ctx.db.execute(
+        "INSERT OR IGNORE INTO payments (id, amount) VALUES (?, ?)",
+        [payment.id, payment.amount]
+      );
+    },
+  },
+  views: {
+    balance: async (ctx) => {
+      const row = await ctx.db.get<{ balance: number }>(
+        "SELECT coalesce(sum(amount), 0) AS balance FROM payments"
+      );
+      return row?.balance ?? 0;
+    },
+  },
+});
+```
+
+- **Handlers** run one at a time per key, like the exclusive handlers of a Virtual Object. Only handlers can write to the database.
+- **Views** run concurrently with handlers and with each other, and only read. A view reads a snapshot of the database as it was committed when the view's invocation started.
+
+A name is either a handler or a view, not both. You only annotate the input type; the type of `ctx` is inferred. To set the SDK's handler options, such as `input`, `output`, `description`, or `ingressPrivate`, pass `{ handler, ...options }` instead of a function.
+
+Serve session objects together with your other services by using `restate.serve`. It listens on the port in the `PORT` environment variable, or on port 9080 by default:
+
+```typescript {"CODE_LOAD::sessions/src/app.ts#serve"} 
+await restate.serve(wallet, notifier);
+```
+
+Then [register the deployment](/services/versioning#registering-a-deployment) and call the handlers and views over HTTP, like any other Virtual Object:
+
+```bash
+curl localhost:8080/Wallet/alice/deposit --json '{"id": "p1", "amount": 100}'
+curl localhost:8080/Wallet/alice/balance
+```
+
+## Query the database
+
+`ctx.db` runs SQL statements with `?` parameters:
+
+```typescript {"CODE_LOAD::sessions/src/wallet.ts#database"} 
+export const dbExamples = restate.sessionObject({
+  name: "DbExamples",
+  schema: ["CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"],
+  handlers: {
+    run: async (ctx) => {
+      // Run statements that return no rows
+      await ctx.db.execute("INSERT INTO notes (text) VALUES (?)", ["Buy milk"]);
+
+      // All rows, as objects keyed by column name
+      const notes = await ctx.db.query<{ id: number; text: string }>(
+        "SELECT id, text FROM notes ORDER BY id"
+      );
+
+      // The first row, or undefined
+      const first = await ctx.db.get<{ text: string }>(
+        "SELECT text FROM notes ORDER BY id LIMIT 1"
+      );
+
+      // Rows as arrays, in column order
+      const rows = await ctx.db.values("SELECT id, text FROM notes");
+
+      return { notes, first, rows };
+    },
+  },
+});
+```
+
+The type parameter of `query` and `get` describes a row, but the library doesn't check it at runtime. Integers larger than 2^53 are returned as `bigint`, and booleans as `0` or `1`. Give an expression a column name with `AS`.
+
+Outside a transaction, each statement commits on its own and is durable once its promise resolves. Calls to `ctx.db` run one at a time, in the order you make them.
+
+An SQL error, such as an invalid statement or a constraint violation, rejects with a [`TerminalError`](/develop/ts/error-handling), because a retry would fail in the same way.
+
+## Group writes in a transaction
+
+Use `ctx.db.transaction` to commit several statements together. The transaction commits when its body resolves and rolls back when the body rejects. Inside the body, use `tx` instead of `ctx.db`. This `withdraw` handler checks the balance of an account and records the withdrawal in one transaction:
+
+```typescript {"CODE_LOAD::sessions/src/wallet.ts#transaction"} 
+withdraw: async (ctx, payment: Payment) => {
+  return ctx.db.transaction(async (tx) => {
+    const done = await tx.get("SELECT 1 FROM payments WHERE id = ?", [
+      payment.id,
+    ]);
+    if (done) return "already processed";
+
+    const row = await tx.get<{ balance: number }>(
+      "SELECT coalesce(sum(amount), 0) AS balance FROM payments"
+    );
+    if ((row?.balance ?? 0) < payment.amount) {
+      throw new restate.TerminalError("Insufficient funds");
+    }
+    await tx.execute("INSERT INTO payments (id, amount) VALUES (?, ?)", [
+      payment.id,
+      -payment.amount,
+    ]);
+    // Sent only if the transaction commits
+    tx.send(notifier).notify(`${ctx.key} withdrew ${payment.amount}`);
+    return "ok";
+  });
+},
+```
+
+Messages you send with `tx.send` are sent after the transaction commits, exactly once, and never if it rolls back. The library stores them with the commit, so a crash after the commit doesn't lose them.
+
+Each commit is one round trip to Restate. Group related writes in one transaction to make them atomic and to reduce the number of round trips. A transaction that sends messages costs one additional round trip.
+
+## Make handlers safe to retry
+
+Session object handlers don't use Restate's [journal replay](/foundations/key-concepts#durable-execution). Restate starts a new attempt after a crash, after a retryable error, and when a suspended handler resumes because a call it waits on completed. Each attempt runs the handler from its first line, against the database as the previous attempts committed it. An error, terminal or not, doesn't undo what the handler already committed.
+
+Write handlers so that they are safe to run more than once. Record an ID that is the same on every attempt together with your writes, such as a payment ID from the input or `ctx.request.id`, and check for it before writing. The `deposit` and `withdraw` handlers on this page do this with the primary key of the `payments` table.
+
+| Operation | What happens when a new attempt runs it again |
+| --- | --- |
+| `ctx.db` | Runs again against the committed database. |
+| `ctx.rpc` | Makes a new call, unless it has an idempotency key. With a key, it attaches to the call of the earlier attempt and returns its result. |
+| `ctx.send` | Sends again, unless it has an idempotency key. With a key, Restate drops the duplicate. |
+| `tx.send` | Sent once, after its transaction commits. |
+
+## Call other services
+
+Use `ctx.rpc` for request-response calls and `ctx.send` for one-way messages. Pass an idempotency key so that a retry of the handler doesn't repeat the call. Build the key from the request ID and the purpose of the call:
+
+```typescript {"CODE_LOAD::sessions/src/wallet.ts#calls"} 
+export const orders = restate.sessionObject({
+  name: "Orders",
+  schema: ["CREATE TABLE orders (id TEXT PRIMARY KEY, amount INTEGER)"],
+  handlers: {
+    place: async (ctx, order: { id: string; amount: number }) => {
+      // A call with an idempotency key: a retry gets the result of the first call
+      const status = await ctx
+        .rpc(account, ctx.key, { idempotencyKey: `${ctx.request.id}:withdraw` })
+        .withdraw({ id: order.id, amount: order.amount });
+
+      await ctx.db.execute(
+        "INSERT OR IGNORE INTO orders (id, amount) VALUES (?, ?)",
+        [order.id, order.amount]
+      );
+
+      // A one-way message, sent again on a retry unless it has an idempotency key
+      ctx
+        .send(notifier, { idempotencyKey: `${ctx.request.id}:notify` })
+        .notify(`Order ${order.id} placed`);
+
+      return status;
+    },
+  },
+});
+```
+
+For Virtual Objects and workflows, pass the object key or workflow ID as the second argument. For services, omit it. `ctx.send` also accepts a `delay` option. Restate remembers idempotency keys for the target's idempotency retention, one day by default.
+
+An idempotency key identifies one call. If a handler makes the same call several times, include something in the key that distinguishes them. Restate attaches a call with a known key to the earlier invocation regardless of its input, so only use a key when the input is the same on every attempt.
+
+You can await calls and database operations concurrently, with `Promise.all` or `Promise.race`.
+
+## Run long operations
+
+Restate shuts down an attempt when it receives nothing from it for the [inactivity timeout](/services/configuration), one minute by default. The next attempt runs the handler from the start. Wrap work that may take longer, such as a call to an LLM, in `ctx.working`. While it runs, the library sends Restate a heartbeat every 20 seconds:
+
+```typescript {"CODE_LOAD::sessions/src/wallet.ts#working"} 
+export const summarizer = restate.sessionObject({
+  name: "Summarizer",
+  schema: ["CREATE TABLE summaries (text TEXT NOT NULL)"],
+  handlers: {
+    summarize: async (ctx, text: string) => {
+      // Keeps the attempt alive while the model call runs
+      const summary = await ctx.working(() => callModel(`Summarize: ${text}`));
+      await ctx.db.execute("INSERT INTO summaries (text) VALUES (?)", [summary]);
+      return summary;
+    },
+  },
+});
+```
+
+Don't wait on Restate calls inside `ctx.working`: outside it, a handler that waits on a call suspends and releases its process, and inside it, the process stays busy for as long as the call takes. If you shorten Restate's inactivity timeout, also shorten the heartbeat interval with the `RESTATE_SESSIONS_HEARTBEAT` environment variable, in milliseconds.
+
+## Evolve the schema
+
+`schema` is an ordered list of steps. A step is an SQL statement, or an async function that receives the transaction, for example to migrate data. The first handler invocation for a key applies the steps in one transaction, and the database records how many steps it applied.
+
+To change the schema, append a new step. Each key's database runs it once, the next time a handler opens the database:
+
+```typescript {"CODE_LOAD::sessions/src/wallet.ts#schema_evolution"} 
+export const notes = restate.sessionObject({
+  name: "Notes",
+  schema: [
+    "CREATE TABLE notes (text TEXT NOT NULL)",
+    // Added later: runs once on each key's database, existing or new
+    "ALTER TABLE notes ADD COLUMN created_at INTEGER",
+  ],
+  handlers: {
+    add: async (ctx, text: string) => {
+      await ctx.db.execute(
+        "INSERT INTO notes (text, created_at) VALUES (?, ?)",
+        [text, Date.now()]
+      );
+    },
+  },
+});
+```
+
+Never change or remove a step that has already run. A view of a key that no handler has written to yet reads empty tables.
+
+## Deploy session objects
+
+A session object needs a bidirectional stream with Restate, so run it as a long-running process with `restate.serve`. Request-response deployments, such as AWS Lambda or fetch-based platforms, can't serve session objects.
+
+## Limitations
+
+- Session objects have no key-value state, durable steps (`ctx.run`), timers, awakeables, or durable promises. Put that logic in a regular Virtual Object, service, or workflow, and call it from the session object.
+- Each key's database is limited to 10 GiB. A write beyond that fails with an SQL error.
+- A view that is still running after 16 commits of the key's handlers fails, and Restate retries it.
