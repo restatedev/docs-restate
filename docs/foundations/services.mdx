@@ -4,17 +4,17 @@ description: Understanding Restate's three service types and when to use each
 icon: "box"
 ---
 
-Restate provides three service types optimized for different use cases.
+Restate provides three service types optimized for different use cases. In TypeScript, you can also use session objects: Virtual Objects that store their state in a SQL database per key.
 
 ## Service types comparison
 
-| | **Basic Service** | **Virtual Object** | **Workflow**                                              |
-|---|---|---|-----------------------------------------------------------|
-|**What**| Independent stateless handlers | Stateful entity with a unique key | Multi-step processes that execute exactly-once per ID                                       |
-| **State** | None | Isolated per object key | Isolated per workflow instance                            |
-| **Concurrency** | Unlimited parallel execution | Single writer per key (+ concurrent readers) | Single `run` handler per ID (+ concurrent shared handlers) |
-| **Key Features** | Durable execution, service calls | Built-in K/V state, single-writer consistency | Workflow promises, shared handlers, lifecycle management           |
-| **Best For** | ETL, sagas, parallelization, background jobs | User accounts, shopping carts, agents, state machines, stateful event processing | Approvals, onboarding workflows, multi-step flows         |
+| | **Basic Service** | **Virtual Object** | **Session Object** (TypeScript) | **Workflow**                                              |
+|---|---|---|---|-----------------------------------------------------------|
+|**What**| Independent stateless handlers | Stateful entity with a unique key | Virtual Object with a SQL database per key | Multi-step processes that execute exactly-once per ID                                       |
+| **State** | None | Isolated per object key | SQL database, isolated per object key | Isolated per workflow instance                            |
+| **Concurrency** | Unlimited parallel execution | Single writer per key (+ concurrent readers) | Single writer per key (+ concurrent views) | Single `run` handler per ID (+ concurrent shared handlers) |
+| **Key Features** | Durable execution, service calls | Built-in K/V state, single-writer consistency | SQL queries, transactions, sends that commit with a transaction | Workflow promises, shared handlers, lifecycle management           |
+| **Best For** | ETL, sagas, parallelization, background jobs | User accounts, shopping carts, agents, state machines, stateful event processing | Per-key data you query with SQL, such as ledgers, order histories, and agent memory | Approvals, onboarding workflows, multi-step flows         |
 
 ## Basic Service
 Basic Services group related handlers as callable endpoints.
@@ -220,6 +220,51 @@ func (ShoppingCartObject) GetTotal(ctx restate.ObjectSharedContext) (float64, er
 
 **Use for:** Modeling entities like user accounts, shopping carts, chat sessions, AI agents, state machines, or any business entity needing persistent state.
 
+## Session Object
+
+Session objects are Virtual Objects where each key has its own SQLite-compatible database. They are available in TypeScript through the `@restatedev/sessions` library.
+
+```typescript TypeScript {"CODE_LOAD::sessions/src/wallet.ts#define"} 
+import * as restate from "@restatedev/sessions";
+
+type Payment = { id: string; amount: number };
+
+export const wallet = restate.sessionObject({
+  name: "Wallet",
+  // Creates each key's database. Each step runs once per key.
+  schema: [
+    "CREATE TABLE payments (id TEXT PRIMARY KEY, amount INTEGER NOT NULL)",
+  ],
+  handlers: {
+    deposit: async (ctx, payment: Payment) => {
+      await ctx.db.execute(
+        "INSERT OR IGNORE INTO payments (id, amount) VALUES (?, ?)",
+        [payment.id, payment.amount]
+      );
+    },
+  },
+  views: {
+    balance: async (ctx) => {
+      const row = await ctx.db.get<{ balance: number }>(
+        "SELECT coalesce(sum(amount), 0) AS balance FROM payments"
+      );
+      return row?.balance ?? 0;
+    },
+  },
+});
+```
+
+**Characteristics:**
+- SQL database per object key, stored in Restate's state, up to 10 GiB
+- Handlers run one at a time per key and are the only ones that write
+- Views read committed data concurrently with handlers
+- No journal replay: a new attempt runs the handler from its first line against the committed database, so handlers must be safe to run more than once
+- No K/V state, durable steps, timers, or awakeables
+
+**Use for:** Per-key data that you query, filter, or aggregate with SQL, such as ledgers, order histories, or the memory of an AI agent.
+
+See [Session objects](/develop/ts/session-objects) for details.
+
 ## Workflow
 
 Workflows orchestrate multi-step processes with guaranteed once-per-ID execution.
@@ -353,6 +398,8 @@ func (SignupWorkflow) Click(ctx restate.WorkflowSharedContext, secret string) er
 **Start with Basic Services** for most business logic, data processing, and API integrations.
 
 **Use Virtual Objects** to model stateful entities.
+
+**Use Session Objects** in TypeScript to model stateful entities whose state you want to query with SQL.
 
 **Use Workflows** for multi-step processes that execute exactly-once and require interaction.
 
