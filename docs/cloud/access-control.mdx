@@ -1,0 +1,258 @@
+---
+title: "Users and roles"
+description: "How people get access to Restate Cloud accounts and environments: personal and organization accounts, organization roles, account roles, groups and default roles."
+icon: "users"
+---
+
+This page explains who can do what in Restate Cloud, and how to give people access. For keys that software uses, see [API keys](/cloud/api-keys).
+
+## Personal and organization accounts
+
+An **account** holds your environments. Billing and access are set per account. There are two kinds of account:
+
+| | Personal account | Organization account |
+|---|---|---|
+| **For** | One person or a small team | A company with several teams |
+| **Sign in** | Email or social login | Your identity provider (SSO), optionally with directory sync (SCIM) |
+| **Access model** | Owners, who all have full access | Roles for people and groups: Admin, Operator or Read only |
+| **Who manages access** | The account's primary owner | Organization Owners |
+| **How to get one** | Sign up at [cloud.restate.dev](https://cloud.restate.dev) | Contact Restate. We set up the organization for you |
+
+The kind of account does not depend on your plan. A personal account can be on any plan, and stays a personal account when you upgrade.
+
+<Tip>
+For a small team, a personal account with several owners is often enough, and you can set it up yourself. See [Share a personal account](#share-a-personal-account). Move to an organization when you need SSO, groups, or roles other than full access.
+</Tip>
+
+## Personal accounts
+
+The person who creates a personal account is its **primary owner**. The primary owner can add other people as **owners**.
+
+| | Primary owner | Owner |
+|---|:-:|:-:|
+| Create and delete environments, register deployments, invoke services | Yes | Yes |
+| Create and delete API keys and webhooks, open billing | Yes | Yes |
+| Add and remove owners | Yes | - |
+| Rename or delete the account | Yes | - |
+
+### Share a personal account
+
+1. Each person you want to add signs up for Restate Cloud first.
+2. They open the user menu in the bottom left corner of the console and copy their **user ID** (it starts with `usr_`).
+3. The primary owner opens **Manage account** on the sidebar's account card, pastes the user ID and clicks **Add**.
+
+<Frame>
+    <img src="/img/cloud/access/personal-account-owners.png" alt="Owners of a personal account, with a field to paste a user ID" />
+</Frame>
+
+Accounts that someone else shared with you appear under **Shared with you** in the account menu. To leave one, ask its primary owner to remove you. An account that still has other owners cannot be deleted.
+
+### Move to an organization
+
+You cannot turn a personal account into an organization account yourself. Contact Restate: we create the organization, connect your identity provider, and can move your existing account into it with its environments. The move cannot be undone.
+
+## Organization accounts
+
+### How resources are organized
+
+```
+Organization          your company, connected to your identity provider
+├── People and groups from the identity provider
+└── Account           for example "production" or "staging"
+    └── Environment   a running Restate instance
+        └── API keys
+```
+
+People hold roles at two levels:
+
+- An **organization role** decides who manages the organization: who creates accounts and gives out access.
+- An **account role** decides what someone can do in one account and its environments.
+
+The two are independent. Someone can be Admin on the staging account and Read only on production. **An organization role alone does not open any environment.** Even an organization Owner needs an account role to work in an account's environments.
+
+### Organization roles
+
+| Role | API role | Can do |
+|------|----------|--------|
+| **Owner** | `restate/OrganizationOwner` | Create, rename and delete accounts. Give organization and account roles to people and groups. Set default roles. Create organization API keys. |
+| **Viewer** | `restate/OrganizationViewer` | See the organization's people and groups and their roles. Change nothing. |
+| **No role** | none | Nothing at organization level. Shown as **Member** in the user menu. |
+
+Most people need no organization role. Keep **Owner** for the few people who manage access.
+
+### Account roles
+
+| Role | API role | Can do |
+|------|----------|--------|
+| **Admin** | `restate/AccountAdmin` | Everything in the account: create and delete environments, register deployments, change state, invoke services, manage API keys and webhooks, and open billing. |
+| **Operator** | `restate/AccountOperator` | Everything Read only can do, plus cancel, pause and resume invocations. |
+| **Read only** | `restate/AccountReadOnly` | See environments, services, invocations and logs. Change nothing. |
+
+A person can get an account role in four ways: their own role on the account, a role given to one of their groups, the account's default role, and a role on all organization accounts. When several apply, the strongest one wins.
+
+### Permission reference
+
+**Account**
+
+| Action | Admin | Operator | Read only |
+|--------|:-:|:-:|:-:|
+| See the account, its environments, usage and members | Yes | Yes | Yes |
+| See the account's API keys | Yes | Yes | Yes |
+| Create, change and delete environments | Yes | - | - |
+| Create and delete API keys and webhooks | Yes | - | - |
+| Create management API keys | Yes | - | - |
+| Open billing | Yes | - | - |
+
+Renaming or deleting an account, and giving people access to it, needs an organization Owner.
+
+**Environment**
+
+| Action | Admin | Operator | Read only |
+|--------|:-:|:-:|:-:|
+| See deployments, services, invocations, state and logs | Yes | Yes | Yes |
+| Cancel, pause and resume invocations | Yes | Yes | - |
+| Kill, purge and restart invocations | Yes | - | - |
+| Register and delete deployments | Yes | - | - |
+| Change service settings and state | Yes | - | - |
+| Invoke services from the console | Yes | - | - |
+
+## People and groups from your identity provider
+
+Your identity provider (for example Okta, Microsoft Entra ID or Google Workspace) signs people in through SSO. With directory sync (SCIM), it also sends Restate Cloud your people and groups, and keeps them current.
+
+<Info>
+**Directory sync adds people, not access.** A person synced from your identity provider joins the organization with no role, and sees the page below until someone gives them access. Roles are set in the Restate Cloud console, not in your identity provider. Give roles to groups, and you only do this once: everyone who joins the group later gets its roles.
+</Info>
+
+<Frame>
+    <img src="/img/cloud/access/no-access.png" alt="Welcome page for an organization member with no access to any account" />
+</Frame>
+
+The usual setup:
+
+1. In your identity provider, assign Restate Cloud to groups such as `Platform team` and `Developers`.
+2. In Restate Cloud, give each group the access it needs, for example `Developers` as **Admin** on staging and **Read only** on production, or use a [default role](#default-roles).
+3. People added to those groups later get access the next time they sign in.
+
+Removing someone from a group, or from the organization in your identity provider, removes the access it gave them.
+
+## Give people access
+
+You need the **Owner** organization role for everything in this section.
+
+**Manage account**, on the sidebar's account card, and **Manage organization**, in the user menu, both open the access settings. Its sidebar lists **Organization**, the organization's **Accounts**, and your **Personal** accounts.
+
+### Give a person or group an account role
+
+1. Open **Manage account** for the account.
+2. In **Add people or groups**, start typing a name, email address or group name.
+3. Pick a role: **Admin**, **Operator** or **Read only**.
+4. Click **Add**. The change applies right away.
+
+<Frame>
+    <img src="/img/cloud/access/account-add-people.png" alt="Account access page with the Add people or groups picker open, listing groups and people" />
+</Frame>
+
+The list shows each person's role and where it comes from, for example "gets Operator through Engineering". To change or remove a role, click it and pick another role or **Remove access**. Removing a role takes away only that grant. A group, a default role or a role on all accounts can still give the person access.
+
+### Give an organization role
+
+1. Open **Manage organization**.
+2. Click the **Organization role** next to a person or group and choose **Owner**, **Viewer** or **No role**.
+
+## Default roles
+
+Default roles save you from adding the same people to every account. There are two kinds:
+
+| | Account default role | Role on all organization accounts |
+|---|---|---|
+| **Who gets it** | Everyone in the organization, including people who join later | The people and groups you choose |
+| **Where it applies** | One account | Every account in the organization, including accounts created later |
+| **Example** | Everyone can read the staging account | The `Platform team` group is Admin everywhere |
+| **Where to set it** | **Manage account**, at the top: **Default role** | **Manage organization**, column **Default account role** |
+
+### Account default role
+
+1. Open **Manage account** for the account.
+2. At the top, next to **Everyone in** your organization, choose **No access**, **Read only**, **Operator** or **Admin**.
+
+<Frame>
+    <img src="/img/cloud/access/account-default-role.png" alt="Default role options for everyone in the organization on one account" />
+</Frame>
+
+<Warning>
+With **Admin** as the default role, every member of the organization can create API keys in that account, and those keys keep working after the person who created them leaves. Prefer **Read only** as a default, and give Admin to a group.
+</Warning>
+
+### Role on all organization accounts
+
+1. Open **Manage organization**.
+2. For a person or group, set **Default account role** to **Read only**, **Operator** or **Admin**. Choose **No role** to remove it.
+
+<Frame>
+    <img src="/img/cloud/access/organization-all-accounts-role.png" alt="Organization page with the role on all organization accounts menu open for a group" />
+</Frame>
+
+This role applies on every account, production included, and on accounts created later. An account's **Manage account** page does not list these roles, and removing a person there does not remove them. Check them under **Manage organization**.
+
+An organization can give roles on all accounts to up to 20 people and groups. Contact Restate support to raise the limit.
+
+## Remove access
+
+| To remove | Do this |
+|-----------|---------|
+| Access to one account | Remove the person's role on **Manage account**. Also check their groups, the account's default role and their role on all accounts. |
+| All access | Remove the person from the organization in your identity provider. Every organization and account role stops working as soon as the change syncs. |
+| Access through a group | Remove the person from the group in your identity provider. |
+
+API keys are not tied to people. Delete the keys a person created if they should stop working too.
+
+## Manage roles through the API
+
+Organization Owners can also manage roles with the Restate Cloud API, while signed in. API keys cannot change roles.
+
+A **role binding** gives a **subject** a set of **roles** at a **scope**:
+
+| Field | Values |
+|-------|--------|
+| `scope` | `{ "kind": "ORGANIZATION", "organizationId": "org_…" }` or `{ "kind": "ACCOUNT", "accountId": "acc_…" }` |
+| `subject` | `{ "kind": "USER", "userId": "usr_…" }`, `{ "kind": "GROUP", "groupId": "grp_…" }`, or `{ "kind": "ORGANIZATION_MEMBERS" }` (account scope only, for the account default role) |
+| `roles` | Account roles at either scope. Organization roles at organization scope only. An account role at organization scope is a role on all organization accounts. |
+
+| Operation | What it does |
+|-----------|--------------|
+| `POST /cloud/PutRoleBinding` | Replaces every role the subject holds at the scope |
+| `POST /cloud/DeleteRoleBinding` | Removes every role the subject holds at the scope |
+| `POST /cloud/ListRoleBindings` | Lists the bindings at the scope |
+
+```bash
+curl -sS "https://api.us.restate.cloud/cloud/PutRoleBinding" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"scope":{"kind":"ACCOUNT","accountId":"acc_…"},"subject":{"kind":"GROUP","groupId":"grp_…"},"roles":["restate/AccountAdmin"]}'
+```
+
+Each binding returned by `ListRoleBindings` has a `revision`. Pass it as `expectedRevision` to make a change fail with `409 Conflict` if someone else changed the binding first.
+
+At account scope, `ListRoleBindings` also returns the roles on all organization accounts that apply there. Those entries have `inheritedFrom` and no `revision`. Change them at organization scope.
+
+## Troubleshooting
+
+**I can sign in but see no accounts.**
+You have no account role yet. This is normal after directory sync. Ask an organization Owner to give you, or one of your groups, a role on the accounts you need.
+
+**I am an organization Owner but cannot open an account's environments.**
+Organization roles do not open environments. Give yourself an account role on that account.
+
+**I can see the account but cannot create environments.**
+You have **Read only** or **Operator** on it. Ask an organization Owner for **Admin**.
+
+**Someone I removed can still use an account.**
+Check whether a group, the account's default role or a role on all organization accounts still gives them access. Removing them from the organization in your identity provider removes all of it.
+
+**I want my teammates on my account but I signed up alone.**
+Add them as owners of your personal account, see [Share a personal account](#share-a-personal-account). For roles and SSO, contact Restate about an organization.
+
+## Related
+
+- [API keys](/cloud/api-keys)
+- [Getting started with Restate Cloud](/cloud/getting-started)
