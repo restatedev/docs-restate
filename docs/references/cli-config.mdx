@@ -8,73 +8,123 @@ You can use the CLI to interact with Restate, and manage your services, deployme
 
 Have a look at the [CLI installation docs](/installation).
 
-There are 2 ways to configure the CLI: via environment variables or via a configuration file.
+The CLI talks to a *profile*: a named Restate server, either a self-hosted server or a Restate Cloud environment.
+Profiles are stored in the CLI config file.
+For a CI pipeline or a script, you can describe the server with environment variables instead.
 
-## Using environment variables
+## Manage profiles
 
-You can specify the following environment variables:
+Use `restate profile` to list, select, add, rename and remove profiles:
 
-- `RESTATE_HOST`: The hostname/IP address of the server. Default is `localhost`.
-- `RESTATE_HOST_SCHEME`: Default is `http`.
-- `RESTATE_ADMIN_URL`: To specify the full URL of the admin server (scheme+host+port).
-- `RESTATE_AUTH_TOKEN`: Set if authentication is required.
-- `RESTATE_INGRESS_URL`: To specify the full URL of the ingress (scheme+host+port).
-- `RESTATE_EDITOR`: The editor used by `edit` commands. Falls back to `VISUAL`, then `EDITOR`, then `vi`.
-- `RESTATE_CLI_CONFIG_FILE`: Path of the CLI configuration file. Default is `config.toml` in the CLI configuration directory.
-- `RESTATE_CLI_CONFIG_HOME`: The CLI configuration directory. Default is `~/.config/restate`.
+```shell
+restate profile list              # the profiles, with the current one marked
+restate profile describe [name]   # a profile's URLs (the current one when you omit the name)
+restate profile use [name]        # select a profile; asks which one when you omit the name
+restate profile add staging --admin-url https://restate.example.com:9070 \
+  --ingress-url https://restate.example.com:8080 --token "$TOKEN"
+restate profile rename <old> <new>
+restate profile remove <name>
+```
 
-For example, to specify the hostname `myhost` and the host scheme `https`, pass environment variables as follows:
+The built-in `local` profile points at a Restate server running on your machine, with the admin API on port `9070` and the ingress on port `8080`.
+
+`restate profile add` adds a self-hosted server and selects it. Pass `--no-use` to keep the current profile.
+Set `--ingress-url` if you use commands that call your services, such as `restate curl`.
+
+`restate profile add` doesn't add Restate Cloud environments. `restate cloud login` adds every environment you can access as a profile: see [Restate Cloud](/cloud/getting-started).
+
+Run `restate whoami` to see which profile the CLI uses and where that choice comes from.
+
+## Choose the profile of a command
+
+The CLI picks the profile of each command in this order, and the first match wins:
+
+1. The `-p/--profile <name>` argument, for example `restate -p staging whoami`.
+2. The environment variables `RESTATE_ADMIN_URL`, `RESTATE_INGRESS_URL`, `RESTATE_AUTH_TOKEN` or `RESTATE_HOST`, when any of them is set. See [Describe a server with environment variables](#describe-a-server-with-environment-variables).
+3. The environment variable `RESTATE_PROFILE`, for example `RESTATE_PROFILE=staging restate whoami`.
+4. The profile you selected with `restate profile use`, `restate profile add` or `restate cloud login`.
+5. The `local` profile.
+
+When a level overrides another level that is also set, the CLI prints a line on stderr naming what it ignores.
+If `-p` or `RESTATE_PROFILE` names a profile that doesn't exist, the command fails with exit code `4` and lists the profiles.
+
+## Describe a server with environment variables
+
+Use environment variables when you don't want to store a profile, for example in a CI pipeline:
+
+```shell
+export RESTATE_ADMIN_URL=https://restate.example.com:9070 RESTATE_AUTH_TOKEN="$TOKEN"
+restate deployments list
+```
+
+When any of `RESTATE_ADMIN_URL`, `RESTATE_INGRESS_URL`, `RESTATE_AUTH_TOKEN` or `RESTATE_HOST` is set, these variables describe the whole server, and the CLI doesn't read the profiles of the config file.
+A URL that the variables don't set points at your machine, so set `RESTATE_AUTH_TOKEN` together with `RESTATE_ADMIN_URL`, and add `RESTATE_INGRESS_URL` for commands that call your services.
+A variable set to an empty value counts as set.
+
+| Variable | Description |
+| --- | --- |
+| `RESTATE_ADMIN_URL` | The full URL of the admin API (scheme, host and port). |
+| `RESTATE_INGRESS_URL` | The full URL of the ingress (scheme, host and port). |
+| `RESTATE_HOST` | The hostname or IP address of the server. The CLI uses port `9070` for the admin API and port `8080` for the ingress, unless `RESTATE_ADMIN_URL` or `RESTATE_INGRESS_URL` is set. |
+| `RESTATE_HOST_SCHEME` | The scheme used with `RESTATE_HOST`. Default is `http`. |
+| `RESTATE_AUTH_TOKEN` | The bearer token, if the server requires authentication. |
+
+For example, to use the server `myhost` over `https`:
 
 ```shell
 RESTATE_HOST=myhost RESTATE_HOST_SCHEME=https restate <command>
 ```
 
+The CLI doesn't load `.env` files. Export the variables in your shell or CI configuration, or add the server with `restate profile add`.
+
+These environment variables configure the CLI itself:
+
+| Variable | Description |
+| --- | --- |
+| `RESTATE_PROFILE` | The profile to use, when no `-p` argument and none of the server variables above are set. |
+| `RESTATE_CLI_CONFIG_HOME` | The CLI configuration directory. Default is `~/.config/restate` (`%LOCALAPPDATA%\Restate` on Windows). |
+| `RESTATE_CLI_CONFIG` | The path of the CLI config file. Default is `config.toml` in the CLI configuration directory. |
+| `RESTATE_EDITOR` | The editor used by `edit` commands. Falls back to `VISUAL`, then `EDITOR`, then `vi`. |
+
 <Info>
 You can find the full list of configuration variables in the [CLI GitHub repo](https://github.com/restatedev/restate/blob/main/cli/src/cli_env.rs).
 </Info>
 
-You can also specify the configuration in a `.env` file. The CLI will look for a `.env` file in its current directory.
+## Edit the config file
 
-For example, to connect to a Restate admin server running at `http://myhost:9070`, save the following in a `.env` file:
+The CLI stores its profiles in `config.toml` in the CLI configuration directory.
+View the file with `restate config view`, which replaces tokens with `<redacted>`, or open it in an editor with `restate config edit`.
 
-```shell .env
-RESTATE_ADMIN_URL=http://myhost:9070
-```
-
-## Using the config file
-
-By default, the CLI will treat `$HOME/.config/restate` as its config directory.
-This is configurable with `$RESTATE_CLI_CONFIG_HOME`. Restate will look for file
-named `config.toml` inside this directory. You can edit this file with
-`restate config edit`, or view its contents with `restate config view`.
-
-The config file has a native concept of 'enviroments' which are sets of
-configuration intended to specify different instances of Restate. You can
-list your configured environments:
-
-```bash
-> restate config list-environments
-CURRENT  NAME   ADMIN_BASE_URL
-*        local  http://localhost:9070/
-```
-
-By default, the CLI uses the `local` environment which is configured to point
-at a Restate instance running on your local machine. Additional environments
-can be specified as new blocks in `config.toml`:
+Each section is a profile, named after the section.
+The current profile is stored as `profile` in the `[global]` section:
 
 ```toml config.toml
-[myhost]
-ingress_base_url = "http://myhost:8080"
-admin_base_url = "http://myhost:9070"
+[global]
+profile = "staging"
+
+[staging]
+admin_base_url = "https://restate.example.com:9070"
+ingress_base_url = "https://restate.example.com:8080"
 bearer_token = "..."
 ```
 
-The title of the block is the name of the environment. You can switch
-between environments in various ways:
+`restate cloud login` writes the Restate Cloud profiles and their login tokens. Manage them with `restate profile` and `restate cloud login` rather than by editing the file.
+The names `global` and `default` and names starting with `__` are reserved and can't be used for profiles.
 
-1. With an argument: `restate -e myhost whoami`
-2. With an environment variable: `RESTATE_ENVIRONMENT=myhost restate whoami`
-3. With the command `restate config use-environment myhost`. This will write
-the name of the environment to the CLI config directory, so that it's used by
-default for all CLI commands. You can switch back to `local` with
-`restate config use-environment local`.
+## Upgrade from CLI v1.8.1 or older
+
+CLI v1.8.2 changes how the CLI chooses its server:
+
+- **`.env` files are no longer loaded.** Export the variables, or add the server with `restate profile add`.
+- **`RESTATE_*` variables describe the whole server.** They no longer override single settings of the selected profile. For example, `RESTATE_AUTH_TOKEN` on its own now targets your machine, not the selected Restate Cloud environment.
+- **Restate Cloud profiles written by an older CLI need a new login.** Run `restate cloud login` once. The login adopts those profiles and keeps their names.
+- **The current profile moves into the config file.** Older CLIs saved it in a separate `environment` file in the CLI configuration directory. The CLI still reads that file, and moves the profile into `[global]` the next time it writes the config file.
+- **Some commands and options are renamed.** `restate cloud env configure` is removed: use `restate cloud login`, then `restate profile use`. The following still work, but print a deprecation notice:
+
+  | Deprecated | Use instead |
+  | --- | --- |
+  | `-e/--environment` | `-p/--profile` |
+  | `RESTATE_ENVIRONMENT` | `RESTATE_PROFILE` |
+  | `restate config list-environments` | `restate profile list` |
+  | `restate config use-environment` | `restate profile use` |
+  | `restate cloud env tunnel` | `restate cloud tunnel` |
