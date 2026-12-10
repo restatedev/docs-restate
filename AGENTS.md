@@ -119,6 +119,13 @@ When writing, editing, or reviewing documentation in this repository, read and a
 - Relative paths for internal links
 - Don't use dashes
 
+## UI screenshots
+Screenshots of Restate Cloud and Restate UI screens live in `docs/img/` and go stale whenever the UI changes. Whenever a change documents something visible in a UI screen (a new option, label, field or step):
+- Find the screenshots of that screen: search `docs/img/` and the `<img>` tags in the pages you touch and in pages about the same feature.
+- Compare each one with the current UI. If it no longer matches, retake it and replace the file in place. Keep the crop, size, light theme and framing of the image it replaces, and show placeholder data only: no real account, environment, user, key or IP range.
+- Update the image's alt text so it describes the new screenshot.
+- If you cannot capture the screen yet (the UI change is not deployed, or you have no access), list the image file as an open item in the PR description.
+
 ## Durable coordination terminology
 - Use **signal** only for the repeatable primitive addressed by invocation ID and signal name
 - Describe an **awakeable** as a convenient shorthand for a one-shot signal with a generated ID that can be completed through the SDK or Restate HTTP API

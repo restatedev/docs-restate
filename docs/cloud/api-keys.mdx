@@ -14,11 +14,12 @@ For people's access to accounts and environments, see [Users and roles](/cloud/a
 |-----|------|
 | Connect a service with `restate.connect()` or the standalone tunnel client | **Connect services** |
 | Call services from an app, script or API gateway | **Invoke services** |
+| Connect services and also call them, for example through the standalone tunnel client's local ingress proxy | **Connect and invoke services** |
 | Register deployments from CI, or use the `restate` CLI against an environment | **Manage the environment** |
 | Let an external system resolve or reject awakeables | **Complete awakeables** |
 | Create and delete environments and their keys from automation | A [management API key](#management-api-keys) |
 
-Avoid **Full access** unless one process really needs several of the abilities above. A standalone tunnel client with its local proxies turned on is the usual example (see [Standalone tunnel client](#standalone-tunnel-client)).
+Avoid **Full access** unless one process really needs the Admin API together with ingress or tunnels. A standalone tunnel client with its local Admin API proxy turned on is the usual example (see [Standalone tunnel client](#standalone-tunnel-client)).
 
 ## Environment keys
 
@@ -30,6 +31,7 @@ An environment key works on one environment only. It reaches that environment's 
 | **Invoke services** | Yes | Yes | - | - |
 | **Manage the environment** | - | - | Yes | - |
 | **Complete awakeables** | - | Yes | - | - |
+| **Connect and invoke services** | Yes | Yes | - | Yes |
 | **Full access** | Yes | Yes | Yes | Yes |
 
 <Warning>
@@ -42,12 +44,12 @@ You need the **Admin** role on the account (or be an owner of a personal account
 
 1. Open the environment and go to [**Developers > API Keys**](https://cloud.restate.dev/to/developers/integration?createApiKey=true).
 2. Click **Create API key**.
-3. Pick the role. **Complete awakeables** and **Full access** are under **More roles**.
+3. Pick the role. **Complete awakeables**, **Connect and invoke services** and **Full access** are under **More roles**.
 4. Add a description that says where the key is used, for example `gitlab-ci-deployer`.
 5. Copy the key. It starts with `key_` and is shown only once.
 
 <Frame>
-    <img src="/img/cloud/access/create-api-key.png" alt="Create API key dialog listing the roles Connect services, Invoke services, Manage the environment, Complete awakeables and Full access" width="70%" />
+    <img src="/img/cloud/access/create-api-key.png" alt="Create API key dialog listing the roles Connect services, Invoke services, Manage the environment, Complete awakeables, Connect and invoke services and Full access" width="70%" />
 </Frame>
 
 For `restate.connect()`, use **Create connect key** under **Developers > Register services** instead. It creates a **Connect services** key and bundles it with the environment ID, region and signing public key into one connect key that starts with `rstcloudv1_`. `restate.connect()` reads it from `RESTATE_CONNECT_KEY`. A connect key is not a bearer token: use a `key_` key for `Authorization` headers and `RESTATE_AUTH_TOKEN`.
@@ -61,7 +63,7 @@ For `restate.connect()`, use **Create connect key** under **Developers > Registe
 Send the key as a bearer token. Copy your environment's ingress and Admin URLs from [**Developers**](https://cloud.restate.dev/to/developers/integration) in the console:
 
 ```bash
-# Call a handler (Invoke services or Full access)
+# Call a handler (Invoke services, Connect and invoke services, or Full access)
 curl -H "Authorization: Bearer $RESTATE_AUTH_TOKEN" \
   https://<env-host>:8080/MyService/myHandler
 
@@ -78,10 +80,11 @@ A key with the wrong role gets `403 Forbidden`. An unknown or deleted key gets `
 
 The standalone tunnel client (`restate-cloud-tunnel-client`, a container or binary that runs next to your service) needs a **Connect services** key to open the tunnel. This recipe does not apply to `restate.connect()` in the SDK, which has no local proxies.
 
-By default the standalone tunnel client also exposes your environment's ingress on port `8080` and its Admin API on port `9070` on the local network. These local proxies forward requests with the tunnel client's own key, so with a **Connect services** key they answer `403`. You have two options:
+By default the standalone tunnel client also exposes your environment's ingress on port `8080` and its Admin API on port `9070` on the local network. These local proxies forward requests with the tunnel client's own key, so with a **Connect services** key they answer `403`. Pick the key by which proxy you use:
 
-- Set `RESTATE_REMOTE_PROXY=false` and keep the **Connect services** key. Use separate **Invoke services** or **Manage the environment** keys wherever you call the environment.
-- Keep the proxies and use a **Full access** key. Anyone who can reach ports `8080` and `9070` then has full access to the environment, so restrict who can reach them.
+- No proxies: set `RESTATE_REMOTE_PROXY=false` and keep the **Connect services** key. Use separate **Invoke services** or **Manage the environment** keys wherever you call the environment.
+- Ingress proxy only: use a **Connect and invoke services** key. Port `8080` then works and port `9070` answers `403`. Anyone who can reach port `8080` can call your services, so restrict who can reach it.
+- Both proxies: use a **Full access** key. Anyone who can reach ports `8080` and `9070` then has full access to the environment, so restrict who can reach them.
 
 See [Containers and VMs](/services/deploy/standalone) for the tunnel client setup.
 
