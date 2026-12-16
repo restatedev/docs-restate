@@ -1,9 +1,9 @@
 // <start_define>
-import * as restate from "@restatedev/sessions";
+import * as restate from "@restatedev/actors";
 
 type Payment = { id: string; amount: number };
 
-export const wallet = restate.sessionObject({
+export const wallet = restate.actor({
   name: "Wallet",
   // Creates each key's database. Each step runs once per key.
   schema: [
@@ -28,7 +28,7 @@ export const wallet = restate.sessionObject({
 });
 // <end_define>
 
-// A regular journaled service that session objects send messages to.
+// A regular journaled service that actors send messages to.
 export const notifier = restate.service({
   name: "Notifier",
   handlers: {
@@ -38,7 +38,7 @@ export const notifier = restate.service({
   },
 });
 
-export const account = restate.sessionObject({
+export const account = restate.actor({
   name: "Account",
   schema: [
     "CREATE TABLE payments (id TEXT PRIMARY KEY, amount INTEGER NOT NULL)",
@@ -78,7 +78,7 @@ export const account = restate.sessionObject({
 });
 
 // <start_database>
-export const dbExamples = restate.sessionObject({
+export const dbExamples = restate.actor({
   name: "DbExamples",
   schema: ["CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"],
   handlers: {
@@ -106,7 +106,7 @@ export const dbExamples = restate.sessionObject({
 // <end_database>
 
 // <start_schema_evolution>
-export const notes = restate.sessionObject({
+export const notes = restate.actor({
   name: "Notes",
   schema: [
     "CREATE TABLE notes (text TEXT NOT NULL)",
@@ -125,14 +125,14 @@ export const notes = restate.sessionObject({
 // <end_schema_evolution>
 
 // <start_calls>
-export const orders = restate.sessionObject({
+export const orders = restate.actor({
   name: "Orders",
   schema: ["CREATE TABLE orders (id TEXT PRIMARY KEY, amount INTEGER)"],
   handlers: {
     place: async (ctx, order: { id: string; amount: number }) => {
       // A call with an idempotency key: a retry gets the result of the first call
       const status = await ctx
-        .rpc(account, ctx.key, { idempotencyKey: `${ctx.request.id}:withdraw` })
+        .rpc(account, ctx.key, { idempotencyKey: `${ctx.invocation.id}:withdraw` })
         .withdraw({ id: order.id, amount: order.amount });
 
       await ctx.db.execute(
@@ -142,7 +142,7 @@ export const orders = restate.sessionObject({
 
       // A one-way message, sent again on a retry unless it has an idempotency key
       ctx
-        .send(notifier, { idempotencyKey: `${ctx.request.id}:notify` })
+        .send(notifier, { idempotencyKey: `${ctx.invocation.id}:notify` })
         .notify(`Order ${order.id} placed`);
 
       return status;
@@ -156,7 +156,7 @@ async function callModel(prompt: string): Promise<string> {
 }
 
 // <start_working>
-export const summarizer = restate.sessionObject({
+export const summarizer = restate.actor({
   name: "Summarizer",
   schema: ["CREATE TABLE summaries (text TEXT NOT NULL)"],
   handlers: {

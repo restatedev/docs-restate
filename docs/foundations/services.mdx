@@ -4,13 +4,13 @@ description: Understanding Restate's three service types and when to use each
 icon: "box"
 ---
 
-Restate provides three service types optimized for different use cases. In TypeScript and Python, you can also use session objects: Virtual Objects that store their state in a SQL database per key.
+Restate provides three service types optimized for different use cases. In TypeScript, you can also use actors: keyed entities with their own SQL database per key.
 
 ## Service types comparison
 
-| | **Basic Service** | **Virtual Object** | **Session Object** (TypeScript, Python) | **Workflow**                                              |
+| | **Basic Service** | **Virtual Object** | **Actor** (TypeScript) | **Workflow**                                              |
 |---|---|---|---|-----------------------------------------------------------|
-|**What**| Independent stateless handlers | Stateful entity with a unique key | Virtual Object with a SQL database per key | Multi-step processes that execute exactly-once per ID                                       |
+|**What**| Independent stateless handlers | Stateful entity with a unique key | Keyed entity with a queue and a SQL database per key | Multi-step processes that execute exactly-once per ID                                       |
 | **State** | None | Isolated per object key | SQL database, isolated per object key | Isolated per workflow instance                            |
 | **Concurrency** | Unlimited parallel execution | Single writer per key (+ concurrent readers) | Single writer per key (+ concurrent views) | Single `run` handler per ID (+ concurrent shared handlers) |
 | **Key Features** | Durable execution, service calls | Built-in K/V state, single-writer consistency | SQL queries, transactions, sends that commit with a transaction | Workflow promises, shared handlers, lifecycle management           |
@@ -220,17 +220,16 @@ func (ShoppingCartObject) GetTotal(ctx restate.ObjectSharedContext) (float64, er
 
 **Use for:** Conversational AI agents that keep a conversation per session key, and entities like user accounts, shopping carts, state machines, or any business entity needing persistent state.
 
-## Session Object
+## Actor
 
-Session objects are Virtual Objects where each key has its own SQLite-compatible database. They are available in TypeScript through the `@restatedev/sessions` library, and in Python through the `restate.sessions` module of the SDK.
+Actors are keyed entities like Virtual Objects, where each key has its own queue and its own SQLite-compatible database. They are available in TypeScript through the `@restatedev/actors` library.
 
-<CodeGroup>
-```typescript TypeScript {"CODE_LOAD::sessions/src/wallet.ts#define"} 
-import * as restate from "@restatedev/sessions";
+```typescript TypeScript {"CODE_LOAD::actors/src/wallet.ts#define"} 
+import * as restate from "@restatedev/actors";
 
 type Payment = { id: string; amount: number };
 
-export const wallet = restate.sessionObject({
+export const wallet = restate.actor({
   name: "Wallet",
   // Creates each key's database. Each step runs once per key.
   schema: [
@@ -254,34 +253,9 @@ export const wallet = restate.sessionObject({
   },
 });
 ```
-```python Python {"CODE_LOAD::python-sessions/src/session_objects.py#define"} 
-import restate
-from restate import sessions
-
-wallet = sessions.SessionObject(
-    "Wallet",
-    # Creates each key's database. Each migration runs once per key.
-    migrations=["CREATE TABLE payments (id TEXT PRIMARY KEY, amount INTEGER NOT NULL)"],
-)
-
-
-@wallet.handler
-async def deposit(ctx: sessions.SessionContext, payment: dict) -> None:
-    await ctx.db.execute(
-        "INSERT OR IGNORE INTO payments (id, amount) VALUES (?, ?)",
-        [payment["id"], payment["amount"]],
-    )
-
-
-@wallet.view
-async def balance(ctx: sessions.ViewContext) -> int:
-    row = await ctx.db.get("SELECT coalesce(sum(amount), 0) AS balance FROM payments")
-    return int(row["balance"] or 0) if row else 0
-```
-</CodeGroup>
 
 **Characteristics:**
-- SQL database per object key, stored in Restate's state
+- SQL database per key, stored in Restate with the actor's state, up to 10 GiB
 - Handlers run one at a time per key and are the only ones that write
 - Views read committed data concurrently with handlers
 - No journal replay: a new attempt runs the handler from its first line against the committed database, so handlers must be safe to run more than once
@@ -289,7 +263,7 @@ async def balance(ctx: sessions.ViewContext) -> int:
 
 **Use for:** AI agents that store their memory per user in tables they query with SQL, and other per-key data that you query, filter, or aggregate, such as ledgers or order histories.
 
-See the [TypeScript](/develop/ts/session-objects) and [Python](/develop/python/session-objects) documentation for details.
+Actors require the `ghcr.io/restatedev/restate:1.8.2-actors` Restate Server image. See [Actors](/develop/ts/actors) for details.
 
 ## Workflow
 
@@ -425,7 +399,7 @@ func (SignupWorkflow) Click(ctx restate.WorkflowSharedContext, secret string) er
 
 **Use Virtual Objects** to model stateful entities.
 
-**Use Session Objects** in TypeScript or Python to model stateful entities whose state you want to query with SQL.
+**Use Actors** in TypeScript to model stateful entities whose state you want to query with SQL.
 
 **Use Workflows** for multi-step processes that execute exactly-once and require interaction.
 
