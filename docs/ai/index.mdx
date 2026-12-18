@@ -2,19 +2,20 @@
 title: "AI agents with Restate"
 sidebarTitle: "Overview"
 icon: "book-open"
-description: "Build durable AI agents on Restate with Restate Harness, an agent SDK integration, or your own agent loop."
+description: "Build durable AI agents on Restate with Restate Harness, a third-party harness, an agent SDK integration, or your own agent loop."
 ---
 
 Restate is an open-source, durable runtime for agents and backends. It provides the reliability infrastructure you need to run AI workloads in production, from simple LLM chains to complex multi-agent systems.
 Restate runs the agent and everything around it, such as its sessions, sub-agents, and the workflows that it starts, on one durability layer, so you operate one system instead of several.
 
-You can build agents on Restate in three ways:
+You can build agents on Restate in four ways:
 
 <img src="/img/ai/restate-ai-build-options.png" alt="Three ways to build agents on the Restate runtime: a custom harness, Restate Harness, or an agent SDK integration" width={"80%"} />
 
 | Approach | Use it when |
 |---|---|
 | [Restate Harness](#restate-harness) | You want a modern agent harness with best-in-class durability and a fast and responsive architecture, built natively on durable execution |
+| [Third-party harnesses](#third-party-harnesses) | You run agents built with pi, OpenCode, or LangGraph in TypeScript, on top of Restate actors that store each conversation and recover its turns |
 | [Agent SDK integrations](#agent-sdk-integrations) | You already use the Vercel AI SDK, OpenAI Agents SDK, Google ADK, Pydantic AI, or LangChain |
 | [Custom harness](#build-your-own-harness) | An off-the-shelf harness limits you, and you write your own agent loop in any language with a Restate SDK |
 
@@ -41,9 +42,36 @@ Agents in production run for minutes or hours, call tools with side effects, wai
 </Card>
 </CardGroup>
 
+## Third-party harnesses
+
+The third-party harness integrations run on top of Restate [actors](/develop/ts/actors). Each integration runs a harness that has its own agent loop and storage, such as pi, OpenCode, or LangGraph, inside an actor. Each key of the actor is one conversation, with its own SQL database and queue. The harness stores its progress in that database. Restate runs one turn at a time per conversation, continues a turn from what the harness stored after a crash, and stops a turn when you cancel it. The `@restatedev/agents` library is available for TypeScript and is in developer preview.
+
+<CardGroup cols={3}>
+    <Card title="pi" icon="robot" href="/ai/third-party-harnesses/pi" horizontal/>
+    <Card title="OpenCode" icon="terminal" href="/ai/third-party-harnesses/opencode" horizontal/>
+    <Card title="LangGraph" icon="/img/ai/sdk-integrations/langchain.svg" href="/ai/third-party-harnesses/langgraph" horizontal/>
+</CardGroup>
+
+### Run the agents in a Node.js service or in sandboxes
+
+Each agent runs as a Node.js process that you deploy where you choose. Many conversations can share one Node.js service, for example on Kubernetes pods. Agents that need their own filesystem and shell, such as coding agents, can each run in their own sandbox. Restate keeps the queue and the database of each conversation, whichever you choose. See [Deploy actors](/develop/ts/actors#deploy-actors).
+
+<Columns cols={2}>
+<Frame caption="Many conversations in one Node.js service">
+<img src="/img/actors/agents-sharing-a-process.png" alt="Restate keeps a queue and a database for each conversation of the assistant agent, and streams them over HTTP/2 to one Node.js process in a Kubernetes pod" />
+</Frame>
+<Frame caption="Each conversation in its own sandbox">
+<img src="/img/actors/sandbox-per-key.png" alt="Restate keeps a queue and a database for each conversation of the coder agent, and each conversation runs as an OpenCode agent in its own sandbox" />
+</Frame>
+</Columns>
+
 ## Agent SDK integrations
 
 Keep the agent framework that you use. The integration runs the agent in a Restate handler and makes its model calls and tool calls durable steps. Each integration page starts with a quickstart.
+
+<Note>
+Because the integrations run model calls and tool calls as durable steps, they limit which framework features you can use, such as streaming model responses or running tool calls in parallel with the framework's own concurrency ([integration requirements](/ai/sdk-integrations/integration-guide#approach-2-fine-grained-integration)). We plan to port these integrations onto Restate actors, like the [third-party harnesses](#third-party-harnesses), which run the framework without replay. If you start a new agent in TypeScript, consider starting with a third-party harness.
+</Note>
 
 <CardGroup cols={3}>
     <Card title="Vercel AI SDK" icon="/img/ai/sdk-integrations/vercel.svg" href="/ai/sdk-integrations/vercel-ai-sdk" horizontal/>
