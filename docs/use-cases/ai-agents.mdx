@@ -9,7 +9,7 @@ Restate is a durable runtime for these agents and for everything around them: th
 
 You can build agents on Restate in three ways:
 - **[Restate Harness](/harness):** an open-source TypeScript agent harness built natively on durable execution
-- **[Agent SDK integrations](/ai#agent-sdk-integrations):** keep the Vercel AI SDK, OpenAI Agents SDK, Google ADK, Pydantic AI, or LangChain
+- **[Third-party harnesses](/ai#third-party-harnesses):** run harnesses such as pi, OpenCode, and LangGraph on Restate actors
 - **[Your own agent loop](/ai#build-your-own-harness):** write the loop in any language with a Restate SDK
 
 ## Recover every step after a failure
@@ -23,10 +23,10 @@ After a crash or a deploy, the agent continues after the last step that finished
 - **Fine-grained recovery:** recording a step adds only milliseconds, so parallel tool calls, guardrail checks, sub-agents, and the tool calls inside a [code mode](/harness/code-mode) program are each recovered on their own
 - **Automatic retries:** transient errors such as rate limits and network failures are retried
 
-## Build with Restate Harness or your agent SDK
+## Build with Restate Harness or a third-party harness
 
 Restate Harness runs the agent loop in a Restate handler and journals each step.
-The agent SDK integrations make the model calls and tool calls of your existing framework durable steps.
+A third-party harness such as pi runs inside a Restate actor, which stores each conversation in the key's own database and continues a turn after a crash.
 
 <CodeGroup>
 ```typescript Restate Harness {"CODE_LOAD::harness/src/agents.ts#overview"} 
@@ -47,10 +47,13 @@ export const support = restate.service({
   },
 });
 ```
-```typescript Vercel AI SDK {"CODE_LOAD::ts/src/usecases/agents/weather-agent.ts#here"} 
-const model = wrapLanguageModel({
-  model: openai("gpt-4o"),
-  middleware: durableCalls(restateContext, { maxRetryAttempts: 3 }),
+```typescript pi on actors {"CODE_LOAD::actors/src/agents/pi.ts#teller"} 
+const teller = restate.actor({
+  name: "teller",
+  handlers: {
+    chat: (ctx, message: string) =>
+      ask(ctx, { models, agent: { model }, tools: [transfer(ctx)] }, message),
+  },
 });
 ```
 </CodeGroup>
@@ -58,7 +61,7 @@ const model = wrapLanguageModel({
 The durability, queuing, and flow control come from Restate, so Restate Harness itself is a thin layer.
 You can change its loop with hooks, or build your own harness on the same primitives and keep the rest of your application.
 
-Restate also integrates with the [Vercel AI SDK](/ai/sdk-integrations/vercel-ai-sdk), [OpenAI Agents SDK](/ai/sdk-integrations/openai-agents-sdk), and [others](/ai#agent-sdk-integrations).
+Actors can run most agent harnesses. Restate provides integrations for [pi](/ai/third-party-harnesses/pi), [OpenCode](/ai/third-party-harnesses/opencode), and [LangGraph](/ai/third-party-harnesses/langgraph), in developer preview.
 
 ## Steer, interrupt, and approve running agents
 

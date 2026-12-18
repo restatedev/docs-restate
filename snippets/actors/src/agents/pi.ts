@@ -25,6 +25,7 @@ const models = createModels();
 models.setProvider(openaiProvider());
 const model = { provider: "openai", modelId: "gpt-6-sol" };
 
+// <start_teller>
 const teller = restate.actor({
   name: "teller",
   handlers: {
@@ -32,6 +33,7 @@ const teller = restate.actor({
       ask(ctx, { models, agent: { model }, tools: [transfer(ctx)] }, message),
   },
 });
+// <end_teller>
 
 await restate.serve(teller, books);
 // <end_agent>
