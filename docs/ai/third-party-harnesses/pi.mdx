@@ -16,20 +16,28 @@ Each key of the actor is one conversation, for example a chat ID or a user ID. R
 
 - **No database or queue to operate.** pi stores the conversation in the key's own SQL database, which Restate stores with the actor's state. Restate queues the messages of a key and runs one turn at a time, so concurrent messages can't interleave in one conversation.
 - **Turns that survive a crash.** If the process crashes during a turn, Restate retries the invocation. The retry finds the turn by its invocation ID and continues it from what pi stored, or returns the stored answer if the turn had finished.
-- **Tool calls that take effect once.** A tool calls other Restate services with an idempotency key, so a tool call that runs again reaches the same invocation instead of repeating its effect. While a tool waits for another service, the invocation suspends and holds no process.
-- **Cancellation.** Cancelling the invocation stops the model request or tool call in progress, and the turn ends as cancelled.
+- **Tool calls that take effect once.** A tool calls other Restate services with an idempotency key, so a tool call that runs again reaches the same invocation instead of repeating its effect. If a tool awaits a call to another service outside `ctx.working`, the invocation can suspend while it waits, and holds no process.
+- **Cancellation.** Cancelling the invocation aborts the model request in progress and passes an abort signal to the running tool, and the turn ends as cancelled.
 - **Observability.** The Restate UI shows each model request and tool call of a turn as a span.
 
 Unlike the [agent SDK integrations](/ai#agent-sdk-integrations), the library doesn't make each model call and tool call a durable step that Restate replays on retry. pi already stores its progress, so a retry runs the handler again from its first line and continues from what pi stored in the database.
 
 <Info>
 To run the example, you need:
-- Node.js 24 or later, on macOS (arm64) or Linux with glibc (x64 or arm64).
+- Node.js 24 or later, on macOS (arm64) or Linux with glibc 2.35 or later (x64 or arm64).
 - Docker, to run the Restate Server image `ghcr.io/restatedev/restate:1.8.2-actors`, which supports actors.
 - An OpenAI API key, exported as `OPENAI_API_KEY` in the environment of the service.
 </Info>
 
 ## Define the agent
+
+Create a project:
+
+```bash
+mkdir teller && cd teller
+npm init -y
+npm pkg set type=module
+```
 
 The example defines a `teller` agent with a `transfer` tool. The tool calls `books`, an actor that records each transfer once. Save it as `books.ts`:
 
@@ -63,48 +71,46 @@ export const books = restate.actor({
 Install the packages, and save the agent as `agent.ts`:
 
 ```bash
-npm install @restatedev/actors @restatedev/agents @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0 @earendil-works/pi-schema@~1.8.0
+npm install @restatedev/actors@0.19.0 @restatedev/agents@0.19.0 @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0 @earendil-works/pi-schema@~1.8.0
 ```
 
 ```typescript {"CODE_LOAD::actors/src/agents/pi.ts#agent"} 
 import * as restate from "@restatedev/actors";
-import { createModels } from "@earendil-works/pi-ai/models";
-import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { defineTool } from "@earendil-works/pi-durable";
 import { int, obj } from "@earendil-works/pi-schema";
-import { ask } from "@restatedev/agents/pi";
+import { pi } from "@restatedev/agents/pi";
 import { books } from "./books.ts";
 
-const transfer = (ctx: restate.ActorContext) =>
-  defineTool({
-    name: "transfer",
-    description: "Move an amount of money from one account to another.",
-    parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
-    replay: "safe",
-    execute: async (move, { callId }) => {
-      // Same key on every retry of this tool call
-      const idempotencyKey = `${ctx.key}:${callId}`;
-      const moved = await ctx.rpc(books, "main", { idempotencyKey }).transfer(move);
-      return { output: [{ type: "text", text: moved }] };
-    },
-  });
+const transfer = defineTool({
+  name: "transfer",
+  description: "Move an amount of money from one account to another.",
+  parameters: obj({ from: int(), to: int(), amount: int({ minimum: 1 }) }),
+  // A call that a crash interrupted runs again under the same call ID
+  replay: "safe",
+  execute: async (move, { callId }) => {
+    // Same key on every retry of this tool call
+    const idempotencyKey = `${restate.ctx.key}:${callId}`;
+    const moved = await restate.ctx.rpc(books, "main", { idempotencyKey }).transfer(move);
+    return { output: [{ type: "text", text: moved }] };
+  },
+});
 
-const models = createModels();
-models.setProvider(openaiProvider());
-const model = { provider: "openai", modelId: "gpt-6-sol" };
+const agent = pi({ model: "openai/gpt-6-sol", tools: [transfer] });
 
 const teller = restate.actor({
   name: "teller",
   handlers: {
-    chat: (ctx, message: string) =>
-      ask(ctx, { models, agent: { model }, tools: [transfer(ctx)] }, message),
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
   },
 });
 
 await restate.serve(teller, books);
 ```
 
-`ask` runs one turn of pi for the message.
+`pi(...)` configures the agent once, at module scope. `agent.ask` runs one turn of pi for the message, and `agent.transcript` returns the conversation as `{ role, text }` rows. A tool reads the current invocation's context, such as its key and `rpc`, with `restate.ctx`.
 
 pi keeps the tool call ID across retries, so the example builds the tool's idempotency key from the actor key and `callId`.
 
@@ -128,6 +134,10 @@ pi keeps the tool call ID across retries, so the example builds the tool's idemp
    curl localhost:8080/teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
    curl localhost:8080/books/main/moves
    ```
+5. Read the conversation:
+   ```bash
+   curl localhost:8080/teller/alice/history
+   ```
 
 Open the Restate UI at `localhost:9070` to see the turn's model requests and tool calls.
 
@@ -136,8 +146,11 @@ Open the Restate UI at `localhost:9070` to see the turn's model requests and too
 - pi sends a model request that a crash interrupted again, and counts each interruption together with model errors under its retry policy (`settings.retry`, 3 retries by default), so the fourth failure ends the turn with a `TerminalError`.
 - A tool call that a crash interrupted runs again with the same call ID if the tool sets `replay: "safe"`. Otherwise, pi answers the call as interrupted.
 - `ask` keeps each model request alive, but not the work inside a tool. Wrap slow work inside a tool in `ctx.working`, or Restate restarts the attempt after its inactivity timeout.
-- `messages(ctx, options)` returns the conversation. Call it in a handler, not in a view: opening pi's storage creates its tables, and a view's database is read only.
-- A conversation keeps the `agent` configuration of its first turn. A new model or new instructions don't apply to keys that already have a conversation.
+- `agent.transcript(ctx)` and `agent.messages(ctx)`, which returns pi's own message objects, work in a handler or a view. A view doesn't wait for a running turn.
+- On cancellation, pi waits for the running tool to finish, so a tool that ignores the `abortSignal` in its context delays the cancellation.
+- Cancelling an invocation that is suspended on a tool's call doesn't cancel that call.
+- The tool's idempotency key assumes that the model provider returns a unique tool call ID for each call. Some OpenAI-compatible servers return an empty ID or reuse IDs such as `call_0`. With such a provider, also add the request ID and the call's fields to the key.
+- A conversation keeps the agent configuration of its first turn. A new model or new instructions don't apply to keys that already have a conversation. To change them, open a session with `agent.open(ctx)` and call pi's `configure` on its root conversation.
 - A second message to the same key waits until the running turn ends. You can't add a message to a running turn, so give each conversation that must run concurrently its own key.
 
-For history views, cancellation, and the full API, see the [pi integration guide](https://github.com/restatedev/actors/blob/main/docs/integrations/pi.md) in the actors repository.
+For history views, cancellation, and the full API, see the [pi integration guide](https://github.com/restatedev/actors/blob/v0.19.0/docs/integrations/pi.md) in the actors repository.

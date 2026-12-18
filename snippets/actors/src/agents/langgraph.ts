@@ -5,16 +5,15 @@ import { MessagesAnnotation, StateGraph } from "@langchain/langgraph";
 import { ToolNode, toolsCondition } from "@langchain/langgraph/prebuilt";
 import { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
-import { actorContext, ask, SqlCheckpointSaver } from "@restatedev/agents/langgraph";
+import { langgraph } from "@restatedev/agents/langgraph";
 import { books } from "./books.ts";
 
 const transfer = tool(
   async (move, config) => {
-    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error("a tool call without an ID");
     // Same key on every retry of this tool call
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.rpc(books, "main", { idempotencyKey }).transfer(move);
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(books, "main", { idempotencyKey }).transfer(move);
   },
   {
     name: "transfer",
@@ -29,14 +28,18 @@ const graph = new StateGraph(MessagesAnnotation)
   .addNode("tools", new ToolNode([transfer]))
   .addEdge("__start__", "model")
   .addConditionalEdges("model", toolsCondition)
-  .addEdge("tools", "model")
-  // Stores the graph's checkpoints in the actor's database
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+  .addEdge("tools", "model");
+
+// Compiles the graph with a checkpointer that stores its checkpoints in the actor's database
+const agent = langgraph(graph);
 
 const teller = restate.actor({
   name: "teller",
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, graph, message),
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
   },
 });
 

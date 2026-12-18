@@ -16,7 +16,7 @@ Use an actor when you want to query, filter, or aggregate the state of a key wit
 <Info>
 Actors are provided by the [`@restatedev/actors`](https://www.npmjs.com/package/@restatedev/actors) library, which is currently on version 0.x. It requires:
 - The Restate Server image `ghcr.io/restatedev/restate:1.8.2-actors`. Actors run on Restate's explicit recovery protocol, which this image supports.
-- Node.js 24 or later, on macOS (arm64) or Linux with glibc (x64 or arm64).
+- Node.js 24 or later, on macOS (arm64) or Linux with glibc 2.35 or later (x64 or arm64).
 - Version 1.18.2 of the Restate TypeScript SDK, which the library pins and re-exports because it relies on SDK internals.
 </Info>
 
@@ -25,8 +25,10 @@ Actors are provided by the [`@restatedev/actors`](https://www.npmjs.com/package/
 `@restatedev/actors` re-exports the Restate TypeScript SDK, so you import services, Virtual Objects, workflows, and actors from the same package:
 
 ```bash
-npm install @restatedev/actors
+npm install @restatedev/actors@0.19.0
 ```
+
+The examples on this page use version 0.19.0. The API can change between 0.x releases.
 
 ## Define an actor
 
@@ -65,7 +67,7 @@ export const wallet = restate.actor({
 - **Handlers** run one at a time per key, like the exclusive handlers of a Virtual Object. Only handlers can write to the database.
 - **Views** run concurrently with handlers and with each other, and only read. A view reads a snapshot of the database as it was committed when the view's invocation started.
 
-A name is either a handler or a view, not both. You only annotate the input type; the type of `ctx` is inferred. To set the SDK's handler options, such as `input`, `output`, `description`, or `ingressPrivate`, pass `{ handler, ...options }` instead of a function.
+A name is either a handler or a view, not both. You only annotate the input type; the type of `ctx` is inferred. To set the SDK's handler options, such as `input`, `output`, `description`, or `ingressPrivate`, pass `{ handler, ...options }` instead of a function. With `input: restate.serde.schema(schema)`, for example a Zod schema, the schema types the parameter, and an input that the schema rejects ends the invocation with a `TerminalError` with code 400 before the handler runs.
 
 Serve actors together with your other services by using `restate.serve`. It listens on the port in the `PORT` environment variable, or on port 9080 by default:
 
@@ -80,7 +82,13 @@ docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-g
   ghcr.io/restatedev/restate:1.8.2-actors
 ```
 
-Then [register the deployment](/services/versioning#registering-a-deployment) and call the handlers and views over HTTP, like a Virtual Object:
+Register the deployment. Restate runs in a container, so it reaches the service at `host.docker.internal`:
+
+```bash
+npx @restatedev/restate -y deployments register http://host.docker.internal:9080
+```
+
+Call the handlers and views over HTTP, like a Virtual Object:
 
 ```bash
 curl localhost:8080/Wallet/alice/deposit --json '{"id": "p1", "amount": 100}'
@@ -154,13 +162,15 @@ withdraw: async (ctx, payment: Payment) => {
 },
 ```
 
-Messages you send with `tx.send` are part of the transaction's commit: Restate applies the writes and the sends together, or neither. They are never sent if the transaction rolls back. If a new attempt runs the transaction again and commits, it sends again, so check whether the work was already done, as `withdraw` does.
+Messages you send with `tx.send` are part of the transaction's commit: Restate applies the writes and the sends together, or neither. They are never sent if the transaction rolls back. If a new attempt runs the transaction again and commits, it sends again, so check whether the work was already done, as `withdraw` does. A transaction that writes no rows sends its `tx.send` messages on every attempt that reaches it, so give those messages an idempotency key.
+
+Inside a transaction body, use `tx.send`, not `ctx.send`: `ctx.send` sends immediately, and the message stays sent if the transaction rolls back.
 
 Each commit is one round trip to Restate, and its sends add no extra round trip. Group related writes in one transaction to make them atomic and to reduce the number of round trips.
 
 ## Make handlers safe to retry
 
-Actor handlers don't use Restate's [journal replay](/foundations/key-concepts#durable-execution). Restate starts a new attempt after a crash, after a retryable error, and when a suspended handler resumes because a call it waits on completed. Each attempt runs the handler from its first line, against the database as the previous attempts committed it. An error, terminal or not, doesn't undo what the handler already committed.
+Actor handlers don't use Restate's [journal replay](/foundations/key-concepts#durable-execution). Restate starts a new attempt after a crash, after a retryable error, after it shuts down an inactive attempt, and when a suspended handler resumes, for example because a call it waits on completed. Each attempt runs the handler from its first line, against the database as the previous attempts committed it. An error, terminal or not, doesn't undo what the handler already committed.
 
 Write handlers so that they are safe to run more than once. Record an ID that is the same on every attempt together with your writes, such as a payment ID from the input or `ctx.invocation.id`, and check for it before writing. The `deposit` and `withdraw` handlers on this page do this with the primary key of the `payments` table.
 
@@ -205,7 +215,9 @@ export const orders = restate.actor({
 
 For actors, Virtual Objects, and workflows, pass the key or workflow ID as the second argument. For services, omit it. `ctx.send` also accepts a `delay` option. Restate remembers idempotency keys for the target's idempotency retention, one day by default.
 
-An idempotency key identifies one call. If a handler makes the same call several times, include something in the key that distinguishes them. Restate attaches a call with a known key to the earlier invocation regardless of its input, so only use a key when the input is the same on every attempt.
+An idempotency key identifies one call. If a handler makes the same call several times, include something in the key that distinguishes them. Restate attaches a call with a known key to the earlier invocation regardless of its input, so only use a key when the input is the same on every attempt. A call that can wait long enough for the invocation to suspend always needs an idempotency key, because the resumed attempt makes the call again.
+
+A workflow's `run` handler is an exception: calling it again from a new attempt, even with the same idempotency key, fails with a `TerminalError`. To wait for a workflow's result, call a shared handler of the workflow that awaits a durable promise.
 
 You can await calls and database operations concurrently, with `Promise.all` or `Promise.race`.
 
@@ -228,7 +240,9 @@ export const summarizer = restate.actor({
 });
 ```
 
-Don't wait on Restate calls inside `ctx.working`: outside it, a handler that waits on a call suspends and releases its process, and inside it, the process stays busy for as long as the call takes. The library reads the inactivity timeout from the handler's or the actor's options. If you change the timeout only on the server or through the Admin API, set the heartbeat interval with the `RESTATE_ACTORS_HEARTBEAT` environment variable, in milliseconds.
+Don't wait on Restate calls inside `ctx.working`: outside it, a handler that waits on a call suspends and releases its process, and inside it, the process stays busy for as long as the call takes. A suspended invocation still holds its key: later handlers on that key wait, and only views run.
+
+The library reads the inactivity timeout from the handler's, the actor's, or the endpoint's options. If you set the timeout only on the server or through the Admin API, set the `RESTATE_ACTORS_HEARTBEAT` environment variable to a heartbeat interval in milliseconds below half of that timeout.
 
 ## Evolve the schema
 
@@ -259,12 +273,13 @@ Never change or remove a step that has already run. A view of a key that no hand
 
 ## Deploy actors
 
-An actor needs a bidirectional HTTP/2 stream with Restate, so run it as a long-running process with `restate.serve`. Request-response deployments, such as AWS Lambda or fetch-based platforms, can't serve actors.
+An actor needs a bidirectional HTTP/2 stream with Restate, so run it as a long-running process, for example with `restate.serve`. Request-response deployments, such as AWS Lambda or fetch-based platforms, can't serve actors.
 
 ## Limitations
 
-- Actors have no key-value state, durable steps (`ctx.run`), timers, awakeables, or durable promises. Put that logic in a regular Virtual Object, service, or workflow, and call it from the actor.
+- Actors have no key-value state, durable steps (`ctx.run`), timers, awakeables, or durable promises. Put that logic in a regular Virtual Object, service, or workflow, and call it from the actor. To wait for input from outside, actors have signals instead of awakeables.
 - Each key's database is limited to 10 GiB. A write beyond that fails with an SQL error.
-- A view that is still running after the handlers' second checkpoint since it started fails, and Restate retries it. The library writes a checkpoint every 128 commits, or sooner for large commits.
+- A transaction's uncommitted changes are limited to 256 MiB, and one statement's result to 64 MiB. Past either limit, the statement fails and ends the database session.
+- A view that is still running after the handlers' second checkpoint since it started fails, and Restate retries it. The library writes a checkpoint when the commits since the last one reach 128 entries or 1 MiB, or sooner on a small database.
 
-For more details, such as cancellation, signals, and testing, see the [actors repository documentation](https://github.com/restatedev/actors/blob/main/docs/README.md).
+For more details, such as cancellation, signals, and testing, see the [actors repository documentation](https://github.com/restatedev/actors/blob/v0.19.0/docs/README.md).

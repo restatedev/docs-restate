@@ -16,20 +16,28 @@ Each key of the actor is one conversation, for example a chat ID or a user ID. R
 
 - **No database or queue to operate.** `SqlCheckpointSaver` stores the graph's checkpoints in the key's own SQL database, which Restate stores with the actor's state. Restate queues the messages of a key and runs one turn at a time, so concurrent messages can't interleave in one conversation.
 - **Turns that survive a crash.** If the process crashes during a turn, Restate retries the invocation. The retry finds the turn by its invocation ID and continues it from what LangGraph stored, or returns the stored answer if the turn had finished.
-- **Tool calls that take effect once.** A tool calls other Restate services with an idempotency key, so a tool call that runs again reaches the same invocation instead of repeating its effect. While a tool waits for another service, the invocation suspends and holds no process.
-- **Cancellation.** Cancelling the invocation stops the model request or tool call in progress, and the turn ends as cancelled.
+- **Tool calls that take effect once.** A tool calls other Restate services with an idempotency key, so a tool call that runs again reaches the same invocation instead of repeating its effect. If a tool awaits a call to another service outside `ctx.working`, the invocation can suspend while it waits, and holds no process.
+- **Cancellation.** Cancelling the invocation aborts the model request in progress and passes an abort signal to the running tool, and the turn ends as cancelled.
 - **Observability.** The Restate UI shows each model request and tool call of a turn as a span.
 
 Unlike the [agent SDK integrations](/ai#agent-sdk-integrations), the library doesn't make each model call and tool call a durable step that Restate replays on retry. LangGraph already stores its progress, so a retry runs the handler again from its first line and continues from what LangGraph stored in the database.
 
 <Info>
 To run the example, you need:
-- Node.js 24 or later, on macOS (arm64) or Linux with glibc (x64 or arm64).
+- Node.js 24 or later, on macOS (arm64) or Linux with glibc 2.35 or later (x64 or arm64).
 - Docker, to run the Restate Server image `ghcr.io/restatedev/restate:1.8.2-actors`, which supports actors.
 - An OpenAI API key, exported as `OPENAI_API_KEY` in the environment of the service.
 </Info>
 
 ## Define the agent
+
+Create a project:
+
+```bash
+mkdir teller && cd teller
+npm init -y
+npm pkg set type=module
+```
 
 The example defines a `teller` agent with a `transfer` tool. The tool calls `books`, an actor that records each transfer once. Save it as `books.ts`:
 
@@ -63,7 +71,7 @@ export const books = restate.actor({
 Install the packages, and save the agent as `agent.ts`:
 
 ```bash
-npm install @restatedev/actors @restatedev/agents @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0 @langchain/openai zod
+npm install @restatedev/actors@0.19.0 @restatedev/agents@0.19.0 @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0 @langchain/openai zod
 ```
 
 ```typescript {"CODE_LOAD::actors/src/agents/langgraph.ts#agent"} 
@@ -73,16 +81,15 @@ import { MessagesAnnotation, StateGraph } from "@langchain/langgraph";
 import { ToolNode, toolsCondition } from "@langchain/langgraph/prebuilt";
 import { ChatOpenAI } from "@langchain/openai";
 import { z } from "zod";
-import { actorContext, ask, SqlCheckpointSaver } from "@restatedev/agents/langgraph";
+import { langgraph } from "@restatedev/agents/langgraph";
 import { books } from "./books.ts";
 
 const transfer = tool(
   async (move, config) => {
-    const ctx = actorContext(config);
     if (!config.toolCall?.id) throw new Error("a tool call without an ID");
     // Same key on every retry of this tool call
-    const idempotencyKey = `${ctx.key}:${config.toolCall.id}`;
-    return ctx.rpc(books, "main", { idempotencyKey }).transfer(move);
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(books, "main", { idempotencyKey }).transfer(move);
   },
   {
     name: "transfer",
@@ -97,23 +104,27 @@ const graph = new StateGraph(MessagesAnnotation)
   .addNode("tools", new ToolNode([transfer]))
   .addEdge("__start__", "model")
   .addConditionalEdges("model", toolsCondition)
-  .addEdge("tools", "model")
-  // Stores the graph's checkpoints in the actor's database
-  .compile({ checkpointer: new SqlCheckpointSaver() });
+  .addEdge("tools", "model");
+
+// Compiles the graph with a checkpointer that stores its checkpoints in the actor's database
+const agent = langgraph(graph);
 
 const teller = restate.actor({
   name: "teller",
   handlers: {
-    chat: (ctx, message: string) => ask(ctx, graph, message),
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
   },
 });
 
 await restate.serve(teller, books);
 ```
 
-`ask` runs one turn of LangGraph for the message.
+`langgraph(graph)` compiles the graph once, at module scope, with `SqlCheckpointSaver`, which stores the graph's checkpoints in the actor's database. `agent.ask` runs one turn of the graph for the message, and `agent.transcript` returns the thread as `{ role, text }` rows. A tool or node reads the current invocation's context, such as its key and `rpc`, with `restate.ctx`.
 
-LangGraph keeps the tool call ID across retries, so the example builds the tool's idempotency key from the actor key and the tool call ID. `SqlCheckpointSaver` stores the graph's checkpoints in the actor's database.
+LangGraph keeps the tool call ID across retries, so the example builds the tool's idempotency key from the actor key and the tool call ID.
 
 ## Run the agent
 
@@ -135,17 +146,24 @@ LangGraph keeps the tool call ID across retries, so the example builds the tool'
    curl localhost:8080/teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
    curl localhost:8080/books/main/moves
    ```
+5. Read the conversation:
+   ```bash
+   curl localhost:8080/teller/alice/history
+   ```
 
 Open the Restate UI at `localhost:9070` to see the turn's model requests and tool calls.
 
 ## Recovery, history, and limits
 
-- Compile the graph once, at module scope. `ask` passes the invocation's database to `SqlCheckpointSaver` through LangGraph's run config, and a tool or node reads the actor context with `actorContext(config)`.
+- To use a graph that is already compiled, such as one from `createReactAgent`, give it `new SqlCheckpointSaver()` as its checkpointer and pass it to `langgraph`.
 - A model request or tool call that a crash interrupted runs again. A tool call keeps its call ID.
-- A model request that the provider refuses with a 4xx status other than 408, 409, 425, and 429 ends the turn with a `TerminalError`. Restate retries other failures, such as a 5xx or a 429.
+- These failures end the turn with a `TerminalError`: a model request that the provider refuses with a 4xx status other than 408, 409, 425, and 429, LangChain's `ContextOverflowError`, and LangGraph's `GraphRecursionError`, `InvalidUpdateError`, and `EmptyInputError`. Restate retries other failures, such as a 5xx or a 429.
 - `ask` keeps each model request alive, but not the work inside a tool. Wrap slow work inside a tool in `ctx.working`, or Restate restarts the attempt after its inactivity timeout.
-- `messages(ctx.db)` returns the thread's messages. You can call it in a view, which runs while a turn is in progress.
-- `SqlCheckpointSaver` keeps every checkpoint, so storage grows with the thread. Call `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` to remove a thread you no longer need.
+- `agent.transcript(ctx)` and `agent.messages(ctx)`, which returns LangChain's message objects, work in a handler or a view. A view doesn't wait for a running turn.
+- On cancellation, the turn ends immediately, but a tool that ignores `config.signal` keeps running in the process.
+- Cancelling an invocation that is suspended on a tool's call doesn't cancel that call.
+- The tool's idempotency key assumes that the model provider returns a unique tool call ID for each call. Some OpenAI-compatible servers return an empty ID or reuse IDs such as `call_0`. With such a provider, also add the request ID and the call's fields to the key.
+- `SqlCheckpointSaver` keeps every checkpoint, so storage grows with the thread. Call `agent.deleteThread(ctx)` in a handler to remove a thread you no longer need.
 - A second message to the same key waits until the running turn ends. You can't add a message to a running turn, so give each conversation that must run concurrently its own key.
 
-For history views, cancellation, and the full API, see the [LangGraph integration guide](https://github.com/restatedev/actors/blob/main/docs/integrations/langgraph.md) in the actors repository.
+For history views, cancellation, and the full API, see the [LangGraph integration guide](https://github.com/restatedev/actors/blob/v0.19.0/docs/integrations/langgraph.md) in the actors repository.
