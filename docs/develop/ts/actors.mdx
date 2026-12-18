@@ -11,6 +11,10 @@ Actors are in developer preview, and their API can change between releases. Repo
 
 An actor runs your code with a queue in front of it and a database inside it, one of each for every key. Like a [Virtual Object](/foundations/services#virtual-object), every key is an instance of the actor: there is no create or destroy, and Restate runs it when a call arrives. Each key has its own SQLite-compatible database, available as `ctx.db`. Restate stores the database with the actor's state, so you don't run a separate database server.
 
+<Frame>
+<img src="/img/actors/actor.svg" alt="Calls to a key wait in a queue in front of the actor. One handler at a time holds the key and reads and writes the key's own SQL database, which Restate stores. Each key has its own queue, handler, and database." />
+</Frame>
+
 Use an actor when you want to query, filter, or aggregate the state of a key with SQL. Each key's database can grow to 10 GiB.
 
 <Info>
@@ -172,6 +176,12 @@ Each commit is one round trip to Restate, and its sends add no extra round trip.
 
 Actor handlers don't use Restate's [journal replay](/foundations/key-concepts#durable-execution). Restate starts a new attempt after a crash, after a retryable error, after it shuts down an inactive attempt, and when a suspended handler resumes, for example because a call it waits on completed. Each attempt runs the handler from its first line, against the database as the previous attempts committed it. An error, terminal or not, doesn't undo what the handler already committed.
 
+The Restate UI shows each attempt of an invocation with the handler's commits, calls, and sends. In this invocation, the first attempt fails with an error, and the process crashes during the second. The third attempt runs the handler from its first line against the committed database, and succeeds:
+
+<Frame>
+<img src="/img/actors/ui-retries-timeline.png" alt="The Restate UI timeline of an invocation of place with three attempts. Attempt 1 commits and then fails with payment provider unavailable, attempt 2 fails when its process crashes, and attempt 3 runs all steps, commits, sends ship, and succeeds." />
+</Frame>
+
 Write handlers so that they are safe to run more than once. Record an ID that is the same on every attempt together with your writes, such as a payment ID from the input or `ctx.invocation.id`, and check for it before writing. The `deposit` and `withdraw` handlers on this page do this with the primary key of the `payments` table.
 
 | Operation | What happens when a new attempt runs it again |
@@ -273,7 +283,29 @@ Never change or remove a step that has already run. A view of a key that no hand
 
 ## Deploy actors
 
-An actor needs a bidirectional HTTP/2 stream with Restate, so run it as a long-running process, for example with `restate.serve`. Request-response deployments, such as AWS Lambda or fetch-based platforms, can't serve actors.
+An actor needs a bidirectional HTTP/2 stream with Restate, so run it as a long-running process, for example with `restate.serve`, on a Kubernetes pod, a serverless container platform such as Cloud Run, or a sandbox. Request-response deployments, such as AWS Lambda or fetch-based platforms, can't serve actors.
+
+Restate keeps each key's queue and database, and streams the invocations to the processes that run the actor. You can run the keys of an actor together in one Node.js service, or each key in its own sandbox.
+
+### Run many keys in one Node.js service
+
+One process serves many keys of an actor, so they share resources such as memory and connection pools. Run it like any other Node.js service, for example on Kubernetes pods:
+
+<Frame>
+<img src="/img/actors/agents-sharing-a-process.png" alt="Restate keeps a queue and a database for each key of the assistant actor, and streams their invocations over HTTP/2 to one Node.js process in a Kubernetes pod that serves all three keys" />
+</Frame>
+
+### Run each key in its own sandbox
+
+Some actors need an isolated workspace per key, such as a coding agent that works in its own filesystem and shell. To run each key in its own sandbox, put a request router in front of the actor. The router starts a sandbox per key at a sandbox provider, and forwards that key's invocations to it:
+
+<Frame>
+<img src="/img/actors/sandbox-per-key.png" alt="Restate keeps a queue and a database for each key of the coder actor, and each key runs as an OpenCode agent in its own sandbox with its own directory" />
+</Frame>
+
+If a sandbox crashes, the router starts a new one, and Restate retries the invocation in it against the key's committed database. Files in the crashed sandbox are lost, unless you keep them on a volume of your sandbox provider.
+
+You can mix both in one application. For example, a coordinator actor that shares a Node.js service with other keys can hand out work to coding agents that each run in their own sandbox.
 
 ## Limitations
 
