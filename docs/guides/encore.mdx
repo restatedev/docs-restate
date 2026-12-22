@@ -1,48 +1,71 @@
 ---
 title: "Restate and Encore"
-description: "Learn how to run Restate service handlers inside an Encore TypeScript backend."
+description: "Run a durable order processor in an Express app with Restate and the Encore Cloud SDK for TypeScript."
 tags: ["integration"]
 ---
 
-[Encore](https://encore.dev) is an open-source backend framework for TypeScript (and Go) with type-safe APIs,
-declarative infrastructure, and built-in observability.
-You can run Restate service handlers inside an Encore app by exposing them via
-[raw endpoints](https://encore.dev/docs/ts/primitives/raw-endpoints), which give you direct access to the
-Node.js request/response objects.
-
-This lets you use Encore for your API layer, databases, and infrastructure while Restate handles durable execution.
+Build an Express API that accepts orders and sends them to Restate for durable processing.
+[Encore Cloud SDK v2](https://encore.dev/docs) runs the app and routes requests to Express.
+Restate records the results of each processing step so the handler can resume after a failure.
 
 <Info>
 **Prerequisites**
 
-- [The prerequisites for running Restate TS services](/quickstart)
+- [Node.js](https://nodejs.org/) 22.18 or later with npm, Git, and curl
+- [Encore CLI v2](https://encore.dev/docs/installation)
+- [Restate Server and the Restate CLI](/quickstart) installed on your machine
 </Info>
 
 <Steps>
-<Step title="Create an Encore app">
+<Step title="Set up the TypeScript project">
 
-    Follow the [Encore quickstart](https://encore.dev/docs/ts/quick-start) to install the CLI,
-    then create a new app:
+Create a directory for the app. Run the following commands in your terminal.
 
-    ```shell
-    encore app create
-    ```
+```shell
+mkdir order-processor
+cd order-processor
+git init
+npm init -y
+npm pkg set type=module
+echo node_modules/ >> .gitignore
+npm install express@4 @encore.dev/sdk@2 @restatedev/restate-sdk@^1.18.0 @restatedev/restate-sdk-clients@^1.18.0
+npm install -D typescript@5.9.3 @types/node@22 @types/express@4
+encore app init
+```
+
+If you already use Express, install the missing dependencies in your project and run `encore app init` only if you don't have an `encore.app.json` file.
+You can keep your existing routes and infrastructure.
+
 </Step>
 
-<Step title="Install the Restate SDK">
+<Step title="Configure the service and gateway">
 
-    Add the Restate TypeScript SDK to your Encore project:
+Create the following files next to `encore.app.json`.
+The `api` gateway exposes only `/orders`. Restate Server calls `/restate` directly through the local service URL.
 
-    ```shell
-    npm install @restatedev/restate-sdk
-    ```
+```json encore.gateway.json
+{ "name": "api" }
+```
+
+```json encore.service.json
+{
+  "name": "order-processor",
+  "lang": "typescript",
+  "entry": "api.ts",
+  "api": {
+    "specs": [{ "name": "orders", "type": "http", "prefix": "/" }],
+    "expose": [{ "gateway": "api", "path": "/orders" }]
+  }
+}
+```
+
 </Step>
 
-<Step title="Define your Restate service handlers">
+<Step title="Define the order processor">
 
-    Create a Restate service with your handler logic. This is standard Restate code:
+Create `restate.ts` in the same directory. The example logs each operation so you can test the flow without a payment provider or an inventory system.
 
-```ts order-processor/restate.ts {"CODE_LOAD::ts/src/guides/encore/restate.ts"} 
+```ts restate.ts {"CODE_LOAD::ts/src/guides/encore/restate.ts"}
 import * as restate from "@restatedev/restate-sdk";
 
 export const orderProcessor = restate.service({
@@ -73,136 +96,141 @@ async function sendConfirmation(order: { id: string; item: string }, confirmatio
 }
 ```
 
-    Each `ctx.run()` call is journaled by Restate. If the process crashes mid-execution, Restate replays completed
-    steps and resumes where it left off.
+Restate stores each completed `ctx.run()` result in the journal and reuses it on replay.
+If an external operation succeeds but the process crashes before Restate records its result, the operation can run again.
+When you integrate a payment provider, use the order ID as an idempotency key.
+
 </Step>
 
-<Step title="Expose the handler via an Encore raw endpoint">
+<Step title="Send orders from Express">
 
-    Create the Encore service and wire the Restate endpoint handler to a raw endpoint.
+Create `orders.ts`. The route waits for Restate to accept the order and returns its ID.
+The order processor can continue after the HTTP response.
 
-    Since Encore's raw endpoints use Node.js HTTP types while the Restate SDK provides a Fetch API handler,
-    we need a small adapter to bridge between the two:
-
-```ts order-processor/encore.restate.ts {"CODE_LOAD::ts/src/guides/encore/encore.restate.ts"}
-import { Service } from "encore.dev/service";
-export default new Service("order-processor");
-```
-
-```ts order-processor/api.ts {"CODE_LOAD::ts/src/guides/encore/api.ts"} 
-import { api } from "encore.dev/api";
-import { createEndpointHandler } from "@restatedev/restate-sdk/fetch";
-import { orderProcessor } from "./restate";
-
-const handler = createEndpointHandler({
-    services: [orderProcessor],
-});
-
-// Catch-all raw endpoint that Restate Server calls into
-export const restateEndpoint = api.raw(
-    { expose: true, path: "/restate/!rest", method: "*" },
-    async (req, resp) => {
-        const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
-        const body =
-            req.method !== "GET" && req.method !== "HEAD"
-                ? await new Promise<Buffer>((resolve, reject) => {
-                    const chunks: Buffer[] = [];
-                    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-                    req.on("end", () => resolve(Buffer.concat(chunks)));
-                    req.on("error", reject);
-                })
-                : undefined;
-
-        const webReq = new Request(url.toString(), {
-            method: req.method,
-            headers: req.headers as Record<string, string>,
-            body,
-        });
-
-        const webResp = await handler(webReq);
-
-        resp.writeHead(
-            webResp.status,
-            Object.fromEntries(webResp.headers.entries()),
-        );
-        const buf = await webResp.arrayBuffer();
-        resp.end(Buffer.from(buf));
-    },
-);
-```
-
-    Encore now serves the Restate handler at `/restate/*`. The Restate Server will call this
-    endpoint to discover and invoke your handlers.
-</Step>
-
-<Step title="Start Restate Server and Encore">
-
-    In one terminal, start the Restate Server:
-
-    ```shell
-    restate-server
-    ```
-
-    In another terminal, start your Encore app:
-
-    ```shell
-    encore run
-    ```
-</Step>
-
-<Step title="Register your service with Restate">
-
-    Tell the Restate Server where to find your handlers:
-
-    ```shell
-    restate deployments register --use-http1.1 http://localhost:4000/restate
-    ```
-
-    You should see the discovered `OrderProcessor` service printed out.
-
-    <Info>
-    The `--use-http1.1` flag is needed because Encore's raw endpoints serve HTTP/1.1.
-    </Info>
-</Step>
-
-<Step title="Invoke your handler">
-
-    Send a request to Restate Server's ingress (port 8080), which routes it to your Encore-hosted handler:
-
-    ```shell
-    curl localhost:8080/restate/call/OrderProcessor/process \
-      --json '{"id": "order-123", "item": "widget"}'
-    ```
-
-    You can also invoke the handler from other Encore API endpoints using the Restate client:
-
-```ts order-processor/orders.ts {"CODE_LOAD::ts/src/guides/encore/orders.ts"} 
-import { api } from "encore.dev/api";
+```ts orders.ts {"CODE_LOAD::ts/src/guides/encore/orders.ts"}
+import { randomUUID } from "node:crypto";
 import * as restate from "@restatedev/restate-sdk-clients";
-import { OrderProcessor } from "./restate";
+import type { NextFunction, Request, Response } from "express";
+import type { OrderProcessor } from "./restate.ts";
 
-const restateClient = restate.connect({ url: "http://localhost:8080" });
+const client = restate.connect({ url: "http://localhost:8080" });
 
-export const createOrder = api(
-    { method: "POST", path: "/orders", expose: true },
-    async (req: { item: string }): Promise<{ orderId: string }> => {
-        const orderId = `order-${Date.now()}`;
-        await restateClient
+export async function createOrder(req: Request, res: Response, next: NextFunction) {
+    const item = req.body?.item;
+    if (typeof item !== "string" || !item.trim()) {
+        res.status(400).json({ error: "Provide an item" });
+        return;
+    }
+
+    try {
+        const orderId = randomUUID();
+        await client
             .serviceSendClient<OrderProcessor>({ name: "OrderProcessor" })
-            .process({ id: orderId, item: req.item });
-        return { orderId };
-    },
-);
+            .process({ id: orderId, item });
+        res.status(202).json({ orderId });
+    } catch (error) {
+        next(error);
+    }
+}
 ```
+
 </Step>
 
-<Step title="You're running Restate handlers inside Encore!" stepLabel="🎉">
+<Step title="Mount the Restate handler">
+
+Create `api.ts`. Mount the [Node.js handler](/develop/ts/serving) at `/restate` and apply the JSON parser only to `/orders`.
+The Restate handler needs the original request stream.
+
+```ts api.ts {"CODE_LOAD::ts/src/guides/encore/api.ts"}
+import { run } from "@encore.dev/sdk";
+import { createEndpointHandler } from "@restatedev/restate-sdk";
+import express from "express";
+import { createOrder } from "./orders.ts";
+import { orderProcessor } from "./restate.ts";
+
+const app = express();
+const handler = createEndpointHandler({ services: [orderProcessor] });
+
+app.use("/restate", (req, res) => handler(req, res));
+app.post("/orders", express.json(), createOrder);
+
+await run(app);
+```
+
+In an existing Express app, mount the handler before any global body parser and replace `app.listen(...)` with `await run(app)`.
+You can use the same Restate service with another HTTP framework that passes through Node.js requests and responses.
+
+</Step>
+
+<Step title="Start both processes">
+
+Start Restate Server in one terminal.
+
+```shell
+restate-server
+```
+
+In another terminal, run the app from the project directory.
+
+```shell
+encore run
+```
+
+</Step>
+
+<Step title="Register the service">
+
+In a third terminal, register the endpoint using HTTP/1.1.
+Use the port printed by Encore if it differs from `4000`.
+
+```shell
+restate deployments register --use-http1.1 http://localhost:4000/order-processor/restate
+```
+
+Encore's [local proxy](https://encore.dev/docs/local-development) removes `/order-processor` and forwards the request to Express.
+Check that the Restate CLI lists `OrderProcessor`.
+
+</Step>
+
+<Step title="Test both invocation paths">
+
+Call the handler through Restate's ingress and wait for the result.
+
+```shell
+curl http://localhost:8080/restate/call/OrderProcessor/process \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"order-123","item":"widget"}'
+```
+
+The response contains `{"status":"completed","orderId":"order-123"}`.
+
+Next, submit a new order through the Encore gateway.
+
+```shell
+curl -i http://api.localhost:4000/orders \
+  -H 'Content-Type: application/json' \
+  -d '{"item":"widget"}'
+```
+
+Express returns `202 Accepted` with a new `orderId`.
+Check the app logs for the three operations associated with that order.
+Repeat the request with `-d '{}'`. Express should return `400` and the logs should show no new processing steps.
+Each valid POST generates a fresh order ID. For clients that retry a submission, accept a stable order ID and use it as an idempotency key when sending to Restate.
+
 </Step>
 </Steps>
 
+## Deploy the app
+
+The example uses two different URLs. Express sends orders to Restate's ingress on port 8080. Restate calls back into Express at `/restate`. The local proxy URL used for registration only works on your machine.
+
+1. Run Restate separately. In `orders.ts`, replace `http://localhost:8080` with the deployed ingress URL and configure the required credentials. Authenticate callers of `/orders`.
+2. Run `encore auth login` and `encore platform link`. Create an environment in your [AWS account](https://encore.dev/docs/platform/deploy/aws) or [Google Cloud project](https://encore.dev/docs/platform/deploy/gcp). Those guides cover connecting the account, pushing a commit and deploying the Express service to AWS Fargate or Cloud Run. This requires Encore Pro or Enterprise and incurs cloud provider charges.
+3. Register a `/restate` URL reachable from Restate Server. The gateway above only exposes `/orders`, so appending `/restate` to its URL will fail. If Restate cannot reach the service privately, configure [request identity validation](/services/security) on `createEndpointHandler` before exposing the discovery and invocation paths through a gateway.
+4. Confirm that registration lists `OrderProcessor`. Submit an authenticated order through the deployed gateway and verify the returned ID in the service logs.
+
 ## Related resources
-- [Encore documentation](https://encore.dev/docs/ts)
-- [Encore raw endpoints](https://encore.dev/docs/ts/primitives/raw-endpoints)
-- [`encore-restate-gen`](https://github.com/sebastianhindhede/encore-restate-gen): a CLI tool that auto-generates Restate service definitions and typed clients from your Encore project
+
+- [Using Express with Encore](https://encore.dev/docs/guides/express-typescript-aws)
 - [Microservice orchestration use cases](/use-cases/microservice-orchestration)
 - [Sagas guide](/guides/sagas)
