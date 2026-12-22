@@ -214,18 +214,20 @@ curl -i http://api.localhost:4000/orders \
 
 Express returns `202 Accepted` with a new `orderId`.
 Check the app logs for the three operations associated with that order.
+Repeat the request with `-d '{}'`. Express should return `400` and the logs should show no new processing steps.
+Each valid POST generates a fresh order ID. For clients that retry a submission, accept a stable order ID and use it as an idempotency key when sending to Restate.
 
 </Step>
 </Steps>
 
 ## Deploy the app
 
-To run the app in your own [AWS account](https://encore.dev/docs/platform/deploy/aws) or [Google Cloud project](https://encore.dev/docs/platform/deploy/gcp), link it with `encore auth login` and `encore platform link`.
-Connect your cloud account in Encore Cloud and create an environment.
+The example uses two different URLs. Express sends orders to Restate's ingress on port 8080. Restate calls back into Express at `/restate`. The local proxy URL used for registration only works on your machine.
 
-Run Restate separately. Configure the client with your deployed Restate ingress URL and credentials.
-Protect `/orders` with authentication and register a private `/restate` URL that your Restate Server can reach.
-The local proxy URLs only work during development.
+1. Run Restate separately. In `orders.ts`, replace `http://localhost:8080` with the deployed ingress URL and configure the required credentials. Authenticate callers of `/orders`.
+2. Run `encore auth login` and `encore platform link`. Create an environment in your [AWS account](https://encore.dev/docs/platform/deploy/aws) or [Google Cloud project](https://encore.dev/docs/platform/deploy/gcp). Those guides cover connecting the account, pushing a commit and deploying the Express service to AWS Fargate or Cloud Run. This requires Encore Pro or Enterprise and incurs cloud provider charges.
+3. Register a `/restate` URL reachable from Restate Server. The gateway above only exposes `/orders`, so appending `/restate` to its URL will fail. If Restate cannot reach the service privately, configure [request identity validation](/services/security) on `createEndpointHandler` before exposing the discovery and invocation paths through a gateway.
+4. Confirm that registration lists `OrderProcessor`. Submit an authenticated order through the deployed gateway and verify the returned ID in the service logs.
 
 ## Related resources
 
