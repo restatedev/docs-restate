@@ -72,7 +72,7 @@ Completed invocations are excluded from the queue view. In addition, shared virt
 
 ## Cloud compute correlation
 
-Check `$RESTATE_SCOUT_SESSION` to verify whether read-only AWS access is attached and what its scope is; do not rely on `aws sts get-caller-identity` alone as proof of read-only scope. Match `pinned_deployment_id` or `last_attempt_deployment_id` from the invocation against `restate deployments list --json` to identify the failing deployment. Establish the AWS account, region, and failure time window before searching CloudWatch Logs. Branch on deployment type: a Lambda deployment exposes an ARN that maps to the function and its log streams; an HTTP deployment exposes only a URL, so ask the operator for the compute and log mapping when it is unavailable.
+Confirm from the session context (or ask the operator) whether read-only AWS access is attached and what its scope is; do not rely on `aws sts get-caller-identity` alone as proof of read-only scope. Match `pinned_deployment_id` or `last_attempt_deployment_id` from the invocation against `restate deployments list --json` to identify the failing deployment. Establish the AWS account, region, and failure time window before searching CloudWatch Logs. Branch on deployment type: a Lambda deployment exposes an ARN that maps to the function and its log streams; an HTTP deployment exposes only a URL, so ask the operator for the compute and log mapping when it is unavailable.
 
 Then inspect the matching compute target before proposing a fix:
 

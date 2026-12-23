@@ -9,7 +9,7 @@ This folder is where the skill is stored, code snippets are tested in CI, and th
 ## What's included
 
 - **Restate skill (`building-restate-services`)**: Teaches Restate concepts, guides through design and implementation, covers pitfalls and best practices across TypeScript, Python, Java, and Go
-- **Cloud diagnosis skill (`diagnosing-restate-cloud`)**: Read-only incident triage workflow for Restate Cloud (and self-hosted Restate Server 1.8+), paired with `@restatedev/scout`
+- **Cloud diagnosis skill (`diagnosing-restate-cloud`)**: Read-only incident triage workflow for Restate Cloud (and self-hosted Restate Server 1.8+)
 - **Restate docs MCP server**: Auto-configured access to the full Restate documentation for testing patterns, deployment, server configuration, and advanced topics
 
 ## What the skill covers

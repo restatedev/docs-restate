@@ -14,7 +14,7 @@ You are investigating a Restate environment (Restate Cloud or self-hosted) using
 
 ## Ground rules
 
-- **Orient first:** run `restate whoami --json`. If `$RESTATE_SCOUT_SESSION` is set, read that session metadata for the environment ID, admin URL, host profile name, scope, and whether read-only AWS access is attached. The CLI is already configured for the target environment.
+- **Orient first:** run `restate whoami --json` to confirm the active environment ID, admin URL, and server version, and check any session context provided by your launch environment for scope, host profile name, and cloud provider access.
 - **Never hunt for host credentials:** do not read `~/.config/restate`, `~/.aws`, `~/.config/gcloud`, ask the user to paste tokens, or run `restate cloud login` inside this session.
 - **Treat `403 Forbidden` on writes as expected:** do not retry mutating commands or try alternative endpoints. Propose the command for the human operator instead.
 - **Treat `401 Unauthorized` as token expiry or mismatch:** wait briefly if auto-refresh is active; otherwise ask the human to restart the session or re-authenticate. Do not search for other credentials.
@@ -46,7 +46,7 @@ Notes for Restate Server 1.8+:
 
 ### Correlate with cloud compute
 
-Verify from `$RESTATE_SCOUT_SESSION` whether read-only AWS access is attached and what its scope is; do not treat `aws sts get-caller-identity` alone as proof of read-only scope. Match `pinned_deployment_id` or `last_attempt_deployment_id` from the invocation against `restate deployments list --json`. Establish the AWS account, region, and failure time window before searching CloudWatch Logs. Branch on deployment type: a Lambda deployment exposes an ARN that maps to the function and log streams; an HTTP deployment exposes only a URL, so ask the operator for the compute and log mapping. Correlate Lambda, ECS, EKS, and CloudWatch Logs using the deployment identifiers and request/invocation IDs before proposing a fix.
+Confirm from the session context (or ask the operator) whether read-only AWS access is attached and what its scope is; do not treat `aws sts get-caller-identity` alone as proof of read-only scope. Match `pinned_deployment_id` or `last_attempt_deployment_id` from the invocation against `restate deployments list --json`. Establish the AWS account, region, and failure time window before searching CloudWatch Logs. Branch on deployment type: a Lambda deployment exposes an ARN that maps to the function and log streams; an HTTP deployment exposes only a URL, so ask the operator for the compute and log mapping. Correlate Lambda, ECS, EKS, and CloudWatch Logs using the deployment identifiers and request/invocation IDs before proposing a fix.
 
 ## Restate semantics that change the diagnosis
 
@@ -84,16 +84,10 @@ The agent's own read-only verification commands must omit `-p <hostProfile>` bec
 
 Once the operator confirms they ran it, re-check with read-only queries. Then summarize the incident: root cause, what changed, what was verified healthy, and the follow-up code or deployment fix (for example, marking a deterministic 4xx downstream error as a terminal error in the handler).
 
-## Launching safely
+## Minting read-only access
 
-A read-only Scout session can be launched with:
-
-```bash
-npx @restatedev/scout --env <env> -- <harness>
-```
-
-Attach read-only AWS access and narrow it with an inline read-only session policy when needed:
+On Restate Cloud, operators can mint a short-lived read-only Scoped Access Token for an investigation session using the Restate CLI:
 
 ```bash
-npx @restatedev/scout --env <env> --aws-profile <profile> --aws-readonly-policy -- <harness>
+restate cloud auth create-token --scope environment:read --duration 15m
 ```
