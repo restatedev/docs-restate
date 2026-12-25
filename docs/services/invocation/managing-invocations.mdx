@@ -81,6 +81,8 @@ Cancellation is non-blocking. The API call may return before cancellation comple
     The cancellation exception (`TerminalError` in TypeScript/Python, `TerminalException` in Java/Kotlin) is thrown at the next **await point** - operations that wait for a result, such as `ctx.run()`, call responses, sleeps, awakeable results, etc.
 
 
+    With the TypeScript SDK, cancelling an invocation can reject the await of `ctx.run()` before the callback finishes. The callback can continue in the background while your compensation runs. Design your compensation to handle both an operation that is still in progress and one that has completed, using the same operation identifier.
+
     <Note>
         One-way calls (`ctx.send()`) and delayed calls (`ctx.sendDelayed()`) are detached from the call tree. They will be scheduled and execute fully even if the originating invocation is cancelled.
     </Note>
@@ -98,15 +100,15 @@ async function processOrder(ctx: restate.ObjectContext, order: Order) {
 
   try {
     // If cancelled right before this line, ctx.run won't execute
-    // If cancelled during run block execution,
-    // then a terminal error gets thrown here once execution finishes
+    // Cancellation during the callback can reject the await before it finishes
+    // The callback may continue running in the background
     await ctx.run(() => processPayment(paymentId, order));
 
     // If cancellation happened before this line, this still executes
     ctx.serviceSendClient(notificationService).notify("Payment processed");
   } catch (error) {
     if (error instanceof restate.TerminalError) {
-      // Cancellation detected - run compensation
+      // Compensation must also handle a payment that is still in progress
       await ctx.run(() => refundPayment(paymentId, order));
       throw error; // Re-throw to propagate cancellation
     }
