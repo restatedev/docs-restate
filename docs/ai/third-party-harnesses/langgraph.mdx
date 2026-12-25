@@ -1,0 +1,173 @@
+---
+title: "Restate & LangGraph"
+sidebarTitle: "LangGraph"
+icon: "/img/ai/icons/langchain.svg"
+description: "Run LangGraph agents on Restate actors: each thread's checkpoints are stored in its key's database, and each turn survives crashes and stops when cancelled."
+tag: "PREVIEW"
+---
+
+<Note>
+Actors and the agent integrations on them are in developer preview, and their API can change between releases. Report what you find in the [actors repository](https://github.com/restatedev/actors/issues).
+</Note>
+
+LangGraph runs its own agent loop and stores its own conversation state. The `@restatedev/agents` library runs that loop inside a Restate [actor](/develop/ts/actors) and moves LangGraph's storage into the actor's database. You keep using LangGraph's own API for models and tools. Around that loop, the library adds what a backend service needs: storage for each conversation, one turn at a time per conversation, turns that survive a crash, and turns that stop when they are cancelled.
+
+Each key of the actor is one conversation, for example a chat ID or a user ID. Running LangGraph on an actor gives you:
+
+- **No database or queue to operate.** `SqlCheckpointSaver` stores the graph's checkpoints in the key's own SQL database, which Restate stores with the actor's state. Restate queues the messages of a key and runs one turn at a time, so concurrent messages can't interleave in one conversation.
+- **Turns that survive a crash.** If the process crashes during a turn, Restate retries the invocation. The retry finds the turn by its invocation ID and continues it from what LangGraph stored, or returns the stored answer if the turn had finished.
+- **Tool calls that take effect once.** A tool calls other Restate services with an idempotency key, so a tool call that runs again reaches the same invocation instead of repeating its effect. If a tool awaits a call to another service outside `ctx.working`, the invocation can suspend while it waits, and holds no process.
+- **Cancellation.** Cancelling the invocation aborts the model request in progress and passes an abort signal to the running tool, and the turn ends as cancelled.
+- **Observability.** The Restate UI shows each model request and tool call of a turn as a span.
+
+Unlike the [agent SDK integrations](/ai#agent-sdk-integrations), the library doesn't make each model call and tool call a durable step that Restate replays on retry. LangGraph already stores its progress, so a retry runs the handler again from its first line and continues from what LangGraph stored in the database.
+
+<Info>
+To run the example, you need:
+- Node.js 24 or later, on macOS (arm64) or Linux with glibc 2.35 or later (x64 or arm64).
+- Docker, to run the Restate Server image `ghcr.io/restatedev/restate:1.8.2-actors`, which supports actors.
+- An OpenAI API key, exported as `OPENAI_API_KEY` in the environment of the service.
+</Info>
+
+## Define the agent
+
+Create a project:
+
+```bash
+mkdir teller && cd teller
+npm init -y
+npm pkg set type=module
+```
+
+The example defines a `teller` agent with a `transfer` tool. The tool calls `books`, an actor that records each transfer once. Save it as `books.ts`:
+
+```typescript {"CODE_LOAD::actors/src/agents/books.ts#books"} 
+import * as restate from "@restatedev/actors";
+
+// An actor that records money transfers. The agents' tools call it.
+export const books = restate.actor({
+  name: "books",
+  schema: [
+    "CREATE TABLE moves (id TEXT PRIMARY KEY, from_account INTEGER, to_account INTEGER, amount INTEGER)",
+  ],
+  handlers: {
+    transfer: async (ctx, move: { from: number; to: number; amount: number }) => {
+      // The invocation ID is the same on every attempt, so a retry finds this row
+      await ctx.db.execute("INSERT OR IGNORE INTO moves VALUES (?, ?, ?, ?)", [
+        ctx.invocation.id,
+        move.from,
+        move.to,
+        move.amount,
+      ]);
+      return `moved ${move.amount} from account ${move.from} to account ${move.to}`;
+    },
+  },
+  views: {
+    moves: (ctx) => ctx.db.query("SELECT * FROM moves ORDER BY rowid"),
+  },
+});
+```
+
+Install the packages, and save the agent as `agent.ts`:
+
+```bash
+npm install @restatedev/actors@0.19.0 @restatedev/agents@0.19.0 @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0 @langchain/openai zod
+```
+
+```typescript {"CODE_LOAD::actors/src/agents/langgraph.ts#agent"} 
+import * as restate from "@restatedev/actors";
+import { tool } from "@langchain/core/tools";
+import { MessagesAnnotation, StateGraph } from "@langchain/langgraph";
+import { ToolNode, toolsCondition } from "@langchain/langgraph/prebuilt";
+import { ChatOpenAI } from "@langchain/openai";
+import { z } from "zod";
+import { langgraph } from "@restatedev/agents/langgraph";
+import { books } from "./books.ts";
+
+const transfer = tool(
+  async (move, config) => {
+    if (!config.toolCall?.id) throw new Error("a tool call without an ID");
+    // Same key on every retry of this tool call
+    const idempotencyKey = `${restate.ctx.key}:${config.toolCall.id}`;
+    return restate.ctx.rpc(books, "main", { idempotencyKey }).transfer(move);
+  },
+  {
+    name: "transfer",
+    description: "Move an amount of money from one account to another.",
+    schema: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+  }
+);
+
+const model = new ChatOpenAI({ model: "gpt-6-sol", useResponsesApi: true }).bindTools([transfer]);
+const graph = new StateGraph(MessagesAnnotation)
+  .addNode("model", async ({ messages }) => ({ messages: [await model.invoke(messages)] }))
+  .addNode("tools", new ToolNode([transfer]))
+  .addEdge("__start__", "model")
+  .addConditionalEdges("model", toolsCondition)
+  .addEdge("tools", "model");
+
+// Compiles the graph with a checkpointer that stores its checkpoints in the actor's database
+const agent = langgraph(graph);
+
+const teller = restate.actor({
+  name: "teller",
+  handlers: {
+    chat: (ctx, message: string) => agent.ask(ctx, message),
+  },
+  views: {
+    history: (ctx) => agent.transcript(ctx),
+  },
+});
+
+await restate.serve(teller, books);
+```
+
+`langgraph(graph)` compiles the graph once, at module scope, with `SqlCheckpointSaver`, which stores the graph's checkpoints in the actor's database. `agent.ask` runs one turn of the graph for the message, and `agent.transcript` returns the thread as `{ role, text }` rows. A tool or node reads the current invocation's context, such as its key and `rpc`, with `restate.ctx`.
+
+LangGraph keeps the tool call ID across retries, so the example builds the tool's idempotency key from the actor key and the tool call ID.
+
+## Run the agent
+
+1. Start the service with your OpenAI key:
+   ```bash
+   OPENAI_API_KEY=your_openai_api_key node agent.ts
+   ```
+2. Start the Restate Server image that supports actors:
+   ```bash
+   docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
+     ghcr.io/restatedev/restate:1.8.2-actors
+   ```
+3. Register the service:
+   ```bash
+   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
+   ```
+4. Send the agent a message, and check that the transfer was recorded once:
+   ```bash
+   curl localhost:8080/teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
+   curl localhost:8080/books/main/moves
+   ```
+5. Read the conversation:
+   ```bash
+   curl localhost:8080/teller/alice/history
+   ```
+
+Open the Restate UI at `localhost:9070` to see the turn's model requests and tool calls. This timeline shows a turn of a similar agent:
+
+<Frame>
+<img src="/img/actors/ui-langgraph-turn-timeline.png" alt="The Restate UI timeline of one LangGraph turn: node, model request, and tool spans, including a tool's call to another actor, next to the checkpoint commits" />
+</Frame>
+
+## Recovery, history, and limits
+
+- To use a graph that is already compiled, such as one from `createReactAgent`, give it `new SqlCheckpointSaver()` as its checkpointer and pass it to `langgraph`.
+- A model request or tool call that a crash interrupted runs again. A tool call keeps its call ID.
+- These failures end the turn with a `TerminalError`: a model request that the provider refuses with a 4xx status other than 408, 409, 425, and 429, LangChain's `ContextOverflowError`, and LangGraph's `GraphRecursionError`, `InvalidUpdateError`, and `EmptyInputError`. Restate retries other failures, such as a 5xx or a 429.
+- `ask` keeps each model request alive, but not the work inside a tool. Wrap slow work inside a tool in `ctx.working`, or Restate restarts the attempt after its inactivity timeout.
+- `agent.transcript(ctx)` and `agent.messages(ctx)`, which returns LangChain's message objects, work in a handler or a view. A view doesn't wait for a running turn.
+- On cancellation, the turn ends immediately, but a tool that ignores `config.signal` keeps running in the process.
+- Cancelling an invocation that is suspended on a tool's call doesn't cancel that call.
+- The tool's idempotency key assumes that the model provider returns a unique tool call ID for each call. Some OpenAI-compatible servers return an empty ID or reuse IDs such as `call_0`. With such a provider, also add the request ID and the call's fields to the key.
+- `SqlCheckpointSaver` keeps every checkpoint, so storage grows with the thread. Call `agent.deleteThread(ctx)` in a handler to remove a thread you no longer need.
+- A second message to the same key waits until the running turn ends. You can't add a message to a running turn, so give each conversation that must run concurrently its own key.
+
+For history views, cancellation, and the full API, see the [LangGraph integration guide](https://github.com/restatedev/actors/blob/v0.19.0/docs/integrations/langgraph.md) in the actors repository.

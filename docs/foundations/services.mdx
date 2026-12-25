@@ -4,17 +4,17 @@ description: Understanding Restate's three service types and when to use each
 icon: "box"
 ---
 
-Restate provides three service types optimized for different use cases.
+Restate provides three service types optimized for different use cases. In TypeScript, you can also use actors: keyed entities with their own SQL database per key.
 
 ## Service types comparison
 
-| | **Basic Service** | **Virtual Object** | **Workflow**                                              |
-|---|---|---|-----------------------------------------------------------|
-|**What**| Independent stateless handlers | Stateful entity with a unique key | Multi-step processes that execute exactly-once per ID                                       |
-| **State** | None | Isolated per object key | Isolated per workflow instance                            |
-| **Concurrency** | Unlimited parallel execution | Single writer per key (+ concurrent readers) | Single `run` handler per ID (+ concurrent shared handlers) |
-| **Key Features** | Durable execution, service calls | Built-in K/V state, single-writer consistency | Workflow promises, shared handlers, lifecycle management           |
-| **Best For** | ETL, sagas, parallelization, background jobs | User accounts, shopping carts, agents, state machines, stateful event processing | Approvals, onboarding workflows, multi-step flows         |
+| | **Basic Service** | **Virtual Object** | **Actor** (TypeScript) | **Workflow**                                              |
+|---|---|---|---|-----------------------------------------------------------|
+|**What**| Independent stateless handlers | Stateful entity with a unique key | Keyed entity with a queue and a SQL database per key | Multi-step processes that execute exactly-once per ID                                       |
+| **State** | None | Isolated per object key | SQL database, isolated per object key | Isolated per workflow instance                            |
+| **Concurrency** | Unlimited parallel execution | Single writer per key (+ concurrent readers) | Single writer per key (+ concurrent views) | Single `run` handler per ID (+ concurrent shared handlers) |
+| **Key Features** | Durable execution, service calls | Built-in K/V state, single-writer consistency | SQL queries, transactions, sends that commit with a transaction | Workflow promises, shared handlers, lifecycle management           |
+| **Best For** | Durable agent tools, one-shot/stateless tasks, ETL, sagas, parallelization, background jobs | Conversational agents, user accounts, shopping carts, state machines, stateful event processing | Agents with SQL memory, agents on third-party harnesses, ledgers, order histories | Workflows with human approval, onboarding workflows, multi-step flows |
 
 ## Basic Service
 Basic Services group related handlers as callable endpoints.
@@ -115,7 +115,7 @@ func (SubscriptionService) Add(ctx restate.Context, req SubscriptionRequest) err
 - Scale horizontally with high concurrency
 - No shared state between requests
 
-**Use for:** API calls, sagas, background jobs, task parallelization, ETL operations.
+**Use for:** Durable tools that AI agents call, API calls, sagas, background jobs, task parallelization, ETL operations.
 
 ## Virtual Object
 
@@ -218,7 +218,54 @@ func (ShoppingCartObject) GetTotal(ctx restate.ObjectSharedContext) (float64, er
 
 <img src="/img/foundations/services/queue.png" alt="Virtual Objects"/>
 
-**Use for:** Modeling entities like user accounts, shopping carts, chat sessions, AI agents, state machines, or any business entity needing persistent state.
+**Use for:** Conversational AI agents that keep a conversation per session key, and entities like user accounts, shopping carts, state machines, or any business entity needing persistent state.
+
+## Actor
+
+Actors are keyed entities like Virtual Objects, where each key has its own queue and its own SQLite-compatible database. They are available in TypeScript through the `@restatedev/actors` library.
+
+<img src="/img/actors/actor.svg" alt="Calls to a key wait in a queue in front of the actor. One handler at a time holds the key and reads and writes the key's own SQL database, which Restate stores."/>
+
+```typescript TypeScript {"CODE_LOAD::actors/src/wallet.ts#define"} 
+import * as restate from "@restatedev/actors";
+
+type Payment = { id: string; amount: number };
+
+export const wallet = restate.actor({
+  name: "Wallet",
+  // Creates each key's database. Each step runs once per key.
+  schema: [
+    "CREATE TABLE payments (id TEXT PRIMARY KEY, amount INTEGER NOT NULL)",
+  ],
+  handlers: {
+    deposit: async (ctx, payment: Payment) => {
+      await ctx.db.execute(
+        "INSERT OR IGNORE INTO payments (id, amount) VALUES (?, ?)",
+        [payment.id, payment.amount]
+      );
+    },
+  },
+  views: {
+    balance: async (ctx) => {
+      const row = await ctx.db.get<{ balance: number }>(
+        "SELECT coalesce(sum(amount), 0) AS balance FROM payments"
+      );
+      return row?.balance ?? 0;
+    },
+  },
+});
+```
+
+**Characteristics:**
+- SQL database per key, stored in Restate with the actor's state, up to 10 GiB
+- Handlers run one at a time per key and are the only ones that write
+- Views read committed data concurrently with handlers
+- No journal replay: a new attempt runs the handler from its first line against the committed database, so handlers must be safe to run more than once
+- No K/V state, durable steps, timers, or awakeables
+
+**Use for:** AI agents that store their memory per user in tables they query with SQL, and other per-key data that you query, filter, or aggregate, such as ledgers or order histories.
+
+Actors require the `ghcr.io/restatedev/restate:1.8.2-actors` Restate Server image. See [Actors](/develop/ts/actors) for details.
 
 ## Workflow
 
@@ -345,7 +392,7 @@ func (SignupWorkflow) Click(ctx restate.WorkflowSharedContext, secret string) er
 - Shared handlers run concurrently with the `run` handler to resolve workflow promises, query state, or wait for workflow events
 - Optimized APIs for workflow interaction and lifecycle management
 
-**Use for:** Processes requiring interaction capabilities like approval flows, user onboarding, multi-step transactions, and complex orchestration.
+**Use for:** Agent workflows that pause for human approval, and other processes requiring interaction capabilities like approval flows, user onboarding, multi-step transactions, and complex orchestration.
 
 
 ## Choosing the right service type
@@ -353,6 +400,8 @@ func (SignupWorkflow) Click(ctx restate.WorkflowSharedContext, secret string) er
 **Start with Basic Services** for most business logic, data processing, and API integrations.
 
 **Use Virtual Objects** to model stateful entities.
+
+**Use Actors** in TypeScript to model stateful entities whose state you want to query with SQL.
 
 **Use Workflows** for multi-step processes that execute exactly-once and require interaction.
 

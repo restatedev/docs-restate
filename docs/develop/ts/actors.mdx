@@ -1,0 +1,317 @@
+---
+title: "Actors"
+description: "Give each key its own queue and SQL database with the @restatedev/actors library."
+icon: "table"
+tag: "PREVIEW"
+---
+
+<Note>
+Actors are in developer preview, and their API can change between releases. Report what you find in the [actors repository](https://github.com/restatedev/actors/issues).
+</Note>
+
+An actor runs your code with a queue in front of it and a database inside it, one of each for every key. Like a [Virtual Object](/foundations/services#virtual-object), every key is an instance of the actor: there is no create or destroy, and Restate runs it when a call arrives. Each key has its own SQLite-compatible database, available as `ctx.db`. Restate stores the database with the actor's state, so you don't run a separate database server.
+
+<Frame>
+<img src="/img/actors/actor.svg" alt="Calls to a key wait in a queue in front of the actor. One handler at a time holds the key and reads and writes the key's own SQL database, which Restate stores. Each key has its own queue, handler, and database." />
+</Frame>
+
+Use an actor when you want to query, filter, or aggregate the state of a key with SQL. Each key's database can grow to 10 GiB.
+
+<Info>
+Actors are provided by the [`@restatedev/actors`](https://www.npmjs.com/package/@restatedev/actors) library, which is currently on version 0.x. It requires:
+- The Restate Server image `ghcr.io/restatedev/restate:1.8.2-actors`. Actors run on Restate's explicit recovery protocol, which this image supports.
+- Node.js 24 or later, on macOS (arm64) or Linux with glibc 2.35 or later (x64 or arm64).
+- Version 1.18.2 of the Restate TypeScript SDK, which the library pins and re-exports because it relies on SDK internals.
+</Info>
+
+## Install the library
+
+`@restatedev/actors` re-exports the Restate TypeScript SDK, so you import services, Virtual Objects, workflows, and actors from the same package:
+
+```bash
+npm install @restatedev/actors@0.19.0
+```
+
+The examples on this page use version 0.19.0. The API can change between 0.x releases.
+
+## Define an actor
+
+Define an actor with `restate.actor`. It takes a name, a `schema` that creates each key's database, `handlers` that write to the database, and `views` that read from it:
+
+```typescript {"CODE_LOAD::actors/src/wallet.ts#define"} 
+import * as restate from "@restatedev/actors";
+
+type Payment = { id: string; amount: number };
+
+export const wallet = restate.actor({
+  name: "Wallet",
+  // Creates each key's database. Each step runs once per key.
+  schema: [
+    "CREATE TABLE payments (id TEXT PRIMARY KEY, amount INTEGER NOT NULL)",
+  ],
+  handlers: {
+    deposit: async (ctx, payment: Payment) => {
+      await ctx.db.execute(
+        "INSERT OR IGNORE INTO payments (id, amount) VALUES (?, ?)",
+        [payment.id, payment.amount]
+      );
+    },
+  },
+  views: {
+    balance: async (ctx) => {
+      const row = await ctx.db.get<{ balance: number }>(
+        "SELECT coalesce(sum(amount), 0) AS balance FROM payments"
+      );
+      return row?.balance ?? 0;
+    },
+  },
+});
+```
+
+- **Handlers** run one at a time per key, like the exclusive handlers of a Virtual Object. Only handlers can write to the database.
+- **Views** run concurrently with handlers and with each other, and only read. A view reads a snapshot of the database as it was committed when the view's invocation started.
+
+A name is either a handler or a view, not both. You only annotate the input type; the type of `ctx` is inferred. To set the SDK's handler options, such as `input`, `output`, `description`, or `ingressPrivate`, pass `{ handler, ...options }` instead of a function. With `input: restate.serde.schema(schema)`, for example a Zod schema, the schema types the parameter, and an input that the schema rejects ends the invocation with a `TerminalError` with code 400 before the handler runs.
+
+Serve actors together with your other services by using `restate.serve`. It listens on the port in the `PORT` environment variable, or on port 9080 by default:
+
+```typescript {"CODE_LOAD::actors/src/app.ts#serve"} 
+await restate.serve(wallet, notifier);
+```
+
+Start the Restate Server image that supports actors:
+
+```bash
+docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
+  ghcr.io/restatedev/restate:1.8.2-actors
+```
+
+Register the deployment. Restate runs in a container, so it reaches the service at `host.docker.internal`:
+
+```bash
+npx @restatedev/restate -y deployments register http://host.docker.internal:9080
+```
+
+Call the handlers and views over HTTP, like a Virtual Object:
+
+```bash
+curl localhost:8080/Wallet/alice/deposit --json '{"id": "p1", "amount": 100}'
+curl localhost:8080/Wallet/alice/balance
+```
+
+## Query the database
+
+`ctx.db` runs SQL statements with `?` parameters:
+
+```typescript {"CODE_LOAD::actors/src/wallet.ts#database"} 
+export const dbExamples = restate.actor({
+  name: "DbExamples",
+  schema: ["CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"],
+  handlers: {
+    run: async (ctx) => {
+      // Run statements that return no rows
+      await ctx.db.execute("INSERT INTO notes (text) VALUES (?)", ["Buy milk"]);
+
+      // All rows, as objects keyed by column name
+      const notes = await ctx.db.query<{ id: number; text: string }>(
+        "SELECT id, text FROM notes ORDER BY id"
+      );
+
+      // The first row, or undefined
+      const first = await ctx.db.get<{ text: string }>(
+        "SELECT text FROM notes ORDER BY id LIMIT 1"
+      );
+
+      // Rows as arrays, in column order
+      const rows = await ctx.db.values("SELECT id, text FROM notes");
+
+      return { notes, first, rows };
+    },
+  },
+});
+```
+
+The type parameter of `query` and `get` describes a row, but the library doesn't check it at runtime. Integers larger than 2^53 are returned as `bigint`, and booleans as `0` or `1`. Give an expression a column name with `AS`.
+
+Outside a transaction, each statement commits on its own and is durable once its promise resolves. Calls to `ctx.db` run one at a time, in the order you make them.
+
+An SQL error, such as an invalid statement or a constraint violation, rejects with a [`TerminalError`](/develop/ts/error-handling), because a retry would fail in the same way. Its `cause` is an `Error` whose `name` is `'SqlError'`.
+
+## Group writes in a transaction
+
+Use `ctx.db.transaction` to commit several statements together. The transaction commits when its body resolves and rolls back when the body rejects. Inside the body, use `tx` instead of `ctx.db`. This `withdraw` handler checks the balance of an account and records the withdrawal in one transaction:
+
+```typescript {"CODE_LOAD::actors/src/wallet.ts#transaction"} 
+withdraw: async (ctx, payment: Payment) => {
+  return ctx.db.transaction(async (tx) => {
+    const done = await tx.get("SELECT 1 FROM payments WHERE id = ?", [
+      payment.id,
+    ]);
+    if (done) return "already processed";
+
+    const row = await tx.get<{ balance: number }>(
+      "SELECT coalesce(sum(amount), 0) AS balance FROM payments"
+    );
+    if ((row?.balance ?? 0) < payment.amount) {
+      throw new restate.TerminalError("Insufficient funds");
+    }
+    await tx.execute("INSERT INTO payments (id, amount) VALUES (?, ?)", [
+      payment.id,
+      -payment.amount,
+    ]);
+    // Sent only if the transaction commits
+    tx.send(notifier).notify(`${ctx.key} withdrew ${payment.amount}`);
+    return "ok";
+  });
+},
+```
+
+Messages you send with `tx.send` are part of the transaction's commit: Restate applies the writes and the sends together, or neither. They are never sent if the transaction rolls back. If a new attempt runs the transaction again and commits, it sends again, so check whether the work was already done, as `withdraw` does. A transaction that writes no rows sends its `tx.send` messages on every attempt that reaches it, so give those messages an idempotency key.
+
+Inside a transaction body, use `tx.send`, not `ctx.send`: `ctx.send` sends immediately, and the message stays sent if the transaction rolls back.
+
+Each commit is one round trip to Restate, and its sends add no extra round trip. Group related writes in one transaction to make them atomic and to reduce the number of round trips.
+
+## Make handlers safe to retry
+
+Actor handlers don't use Restate's [journal replay](/foundations/key-concepts#durable-execution). Restate starts a new attempt after a crash, after a retryable error, after it shuts down an inactive attempt, and when a suspended handler resumes, for example because a call it waits on completed. Each attempt runs the handler from its first line, against the database as the previous attempts committed it. An error, terminal or not, doesn't undo what the handler already committed.
+
+The Restate UI shows each attempt of an invocation with the handler's commits, calls, and sends. In this invocation, the first attempt fails with an error, and the process crashes during the second. The third attempt runs the handler from its first line against the committed database, and succeeds:
+
+<Frame>
+<img src="/img/actors/ui-retries-timeline.png" alt="The Restate UI timeline of an invocation of place with three attempts. Attempt 1 commits and then fails with payment provider unavailable, attempt 2 fails when its process crashes, and attempt 3 runs all steps, commits, sends ship, and succeeds." />
+</Frame>
+
+Write handlers so that they are safe to run more than once. Record an ID that is the same on every attempt together with your writes, such as a payment ID from the input or `ctx.invocation.id`, and check for it before writing. The `deposit` and `withdraw` handlers on this page do this with the primary key of the `payments` table.
+
+| Operation | What happens when a new attempt runs it again |
+| --- | --- |
+| `ctx.db` | Runs again against the committed database. |
+| `ctx.rpc` | Makes a new call, unless it has an idempotency key. With a key, it attaches to the call of the earlier attempt and returns its result. |
+| `ctx.send` | Sends again, unless it has an idempotency key. With a key, Restate drops the duplicate. |
+| `tx.send` | Sent with its transaction's commit, once per commit. A new attempt that commits the transaction again sends again. |
+| `ctx.working` | Runs its work again. |
+
+## Call other services
+
+Use `ctx.rpc` for request-response calls and `ctx.send` for one-way messages. Pass an idempotency key so that a retry of the handler doesn't repeat the call. Build the key from the request ID and the purpose of the call:
+
+```typescript {"CODE_LOAD::actors/src/wallet.ts#calls"} 
+export const orders = restate.actor({
+  name: "Orders",
+  schema: ["CREATE TABLE orders (id TEXT PRIMARY KEY, amount INTEGER)"],
+  handlers: {
+    place: async (ctx, order: { id: string; amount: number }) => {
+      // A call with an idempotency key: a retry gets the result of the first call
+      const status = await ctx
+        .rpc(account, ctx.key, { idempotencyKey: `${ctx.invocation.id}:withdraw` })
+        .withdraw({ id: order.id, amount: order.amount });
+
+      await ctx.db.execute(
+        "INSERT OR IGNORE INTO orders (id, amount) VALUES (?, ?)",
+        [order.id, order.amount]
+      );
+
+      // A one-way message, sent again on a retry unless it has an idempotency key
+      ctx
+        .send(notifier, { idempotencyKey: `${ctx.invocation.id}:notify` })
+        .notify(`Order ${order.id} placed`);
+
+      return status;
+    },
+  },
+});
+```
+
+For actors, Virtual Objects, and workflows, pass the key or workflow ID as the second argument. For services, omit it. `ctx.send` also accepts a `delay` option. Restate remembers idempotency keys for the target's idempotency retention, one day by default.
+
+An idempotency key identifies one call. If a handler makes the same call several times, include something in the key that distinguishes them. Restate attaches a call with a known key to the earlier invocation regardless of its input, so only use a key when the input is the same on every attempt. A call that can wait long enough for the invocation to suspend always needs an idempotency key, because the resumed attempt makes the call again.
+
+A workflow's `run` handler is an exception: calling it again from a new attempt, even with the same idempotency key, fails with a `TerminalError`. To wait for a workflow's result, call a shared handler of the workflow that awaits a durable promise.
+
+You can await calls and database operations concurrently, with `Promise.all` or `Promise.race`.
+
+## Run long operations
+
+Restate shuts down an attempt when it receives nothing from it for the [inactivity timeout](/services/configuration), one minute by default. The next attempt runs the handler from the start. Wrap work that may take longer, such as a call to an LLM, in `ctx.working`. While it runs, the library sends Restate a heartbeat whenever the attempt has been silent for a third of the handler's inactivity timeout, every 20 seconds with the default timeout:
+
+```typescript {"CODE_LOAD::actors/src/wallet.ts#working"} 
+export const summarizer = restate.actor({
+  name: "Summarizer",
+  schema: ["CREATE TABLE summaries (text TEXT NOT NULL)"],
+  handlers: {
+    summarize: async (ctx, text: string) => {
+      // Keeps the attempt alive while the model call runs
+      const summary = await ctx.working(() => callModel(`Summarize: ${text}`));
+      await ctx.db.execute("INSERT INTO summaries (text) VALUES (?)", [summary]);
+      return summary;
+    },
+  },
+});
+```
+
+Don't wait on Restate calls inside `ctx.working`: outside it, a handler that waits on a call suspends and releases its process, and inside it, the process stays busy for as long as the call takes. A suspended invocation still holds its key: later handlers on that key wait, and only views run.
+
+The library reads the inactivity timeout from the handler's, the actor's, or the endpoint's options. If you set the timeout only on the server or through the Admin API, set the `RESTATE_ACTORS_HEARTBEAT` environment variable to a heartbeat interval in milliseconds below half of that timeout.
+
+## Evolve the schema
+
+`schema` is an ordered list of steps. A step is an SQL statement, or an async function that receives the transaction, for example to migrate data. The first handler invocation for a key applies the steps in one transaction, and the database records how many steps it applied.
+
+To change the schema, append a new step. Each key's database runs it once, the next time a handler opens the database:
+
+```typescript {"CODE_LOAD::actors/src/wallet.ts#schema_evolution"} 
+export const notes = restate.actor({
+  name: "Notes",
+  schema: [
+    "CREATE TABLE notes (text TEXT NOT NULL)",
+    // Added later: runs once on each key's database, existing or new
+    "ALTER TABLE notes ADD COLUMN created_at INTEGER",
+  ],
+  handlers: {
+    add: async (ctx, text: string) => {
+      await ctx.db.execute(
+        "INSERT INTO notes (text, created_at) VALUES (?, ?)",
+        [text, Date.now()]
+      );
+    },
+  },
+});
+```
+
+Never change or remove a step that has already run. A view of a key that no handler has written to yet reads empty tables.
+
+## Deploy actors
+
+An actor needs a bidirectional HTTP/2 stream with Restate, so run it as a long-running process, for example with `restate.serve`, on a Kubernetes pod, a serverless container platform such as Cloud Run, or a sandbox. Request-response deployments, such as AWS Lambda or fetch-based platforms, can't serve actors.
+
+Restate keeps each key's queue and database, and streams the invocations to the processes that run the actor. You can run the keys of an actor together in one Node.js service, or each key in its own sandbox.
+
+### Run many keys in one Node.js service
+
+One process serves many keys of an actor, so they share resources such as memory and connection pools. Run it like any other Node.js service, for example on Kubernetes pods:
+
+<Frame>
+<img src="/img/actors/agents-sharing-a-process.png" alt="Restate keeps a queue and a database for each key of the assistant actor, and streams their invocations over HTTP/2 to one Node.js process in a Kubernetes pod that serves all three keys" />
+</Frame>
+
+### Run each key in its own sandbox
+
+Some actors need an isolated workspace per key, such as a coding agent that works in its own filesystem and shell. To run each key in its own sandbox, put a request router in front of the actor. The router starts a sandbox per key at a sandbox provider, and forwards that key's invocations to it:
+
+<Frame>
+<img src="/img/actors/sandbox-per-key.png" alt="Restate keeps a queue and a database for each key of the coder actor, and each key runs as an OpenCode agent in its own sandbox with its own directory" />
+</Frame>
+
+If a sandbox crashes, the router starts a new one, and Restate retries the invocation in it against the key's committed database. Files in the crashed sandbox are lost, unless you keep them on a volume of your sandbox provider.
+
+You can mix both in one application. For example, a coordinator actor that shares a Node.js service with other keys can hand out work to coding agents that each run in their own sandbox.
+
+## Limitations
+
+- Actors have no key-value state, durable steps (`ctx.run`), timers, awakeables, or durable promises. Put that logic in a regular Virtual Object, service, or workflow, and call it from the actor. To wait for input from outside, actors have signals instead of awakeables.
+- Each key's database is limited to 10 GiB. A write beyond that fails with an SQL error.
+- A transaction's uncommitted changes are limited to 256 MiB, and one statement's result to 64 MiB. Past either limit, the statement fails and ends the database session.
+- A view that is still running after the handlers' second checkpoint since it started fails, and Restate retries it. The library writes a checkpoint when the commits since the last one reach 128 entries or 1 MiB, or sooner on a small database.
+
+For more details, such as cancellation, signals, and testing, see the [actors repository documentation](https://github.com/restatedev/actors/blob/v0.19.0/docs/README.md).
