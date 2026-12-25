@@ -37,15 +37,15 @@ async function processOrder(ctx: restate.ObjectContext, order: Order) {
 
   try {
     // If cancelled right before this line, ctx.run won't execute
-    // If cancelled during run block execution,
-    // then a terminal error gets thrown here once execution finishes
+    // Cancellation during the callback can reject the await before it finishes
+    // The callback may continue running in the background
     await ctx.run(() => processPayment(paymentId, order));
 
     // If cancellation happened before this line, this still executes
     ctx.serviceSendClient(notificationService).notify("Payment processed");
   } catch (error) {
     if (error instanceof restate.TerminalError) {
-      // Cancellation detected - run compensation
+      // Compensation must also handle a payment that is still in progress
       await ctx.run(() => refundPayment(paymentId, order));
       throw error; // Re-throw to propagate cancellation
     }
