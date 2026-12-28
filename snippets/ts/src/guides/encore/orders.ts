@@ -1,16 +1,24 @@
-import { api } from "encore.dev/api";
+import { randomUUID } from "node:crypto";
 import * as restate from "@restatedev/restate-sdk-clients";
-import { OrderProcessor } from "./restate";
+import type { NextFunction, Request, Response } from "express";
+import type { OrderProcessor } from "./restate.ts";
 
-const restateClient = restate.connect({ url: "http://localhost:8080" });
+const client = restate.connect({ url: "http://localhost:8080" });
 
-export const createOrder = api(
-    { method: "POST", path: "/orders", expose: true },
-    async (req: { item: string }): Promise<{ orderId: string }> => {
-        const orderId = `order-${Date.now()}`;
-        await restateClient
+export async function createOrder(req: Request, res: Response, next: NextFunction) {
+    const item = req.body?.item;
+    if (typeof item !== "string" || !item.trim()) {
+        res.status(400).json({ error: "Provide an item" });
+        return;
+    }
+
+    try {
+        const orderId = randomUUID();
+        await client
             .serviceSendClient<OrderProcessor>({ name: "OrderProcessor" })
-            .process({ id: orderId, item: req.item });
-        return { orderId };
-    },
-);
+            .process({ id: orderId, item });
+        res.status(202).json({ orderId });
+    } catch (error) {
+        next(error);
+    }
+}
