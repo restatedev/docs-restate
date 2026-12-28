@@ -1,0 +1,117 @@
+---
+title: "Agnost AI"
+sidebarTitle: "Agnost AI"
+icon: "/img/ai/icons/agnost.svg"
+description: "Send durable OpenAI agent traces from Restate to Agnost AI to see conversations, users, tool calls and failures."
+---
+
+Send OpenAI Agents SDK traces from your Restate services to [Agnost AI](https://agnost.ai) to see how your agents behave in production.
+Agnost AI groups agent runs, model calls and tool calls into conversations per user, and shows where agents fail, such as failed tool calls or errored model calls.
+
+<Card title="Agnost AI OpenAI Agents SDK guide" icon="link" href="https://docs.agnost.ai/openai-agents">
+  Learn more about the OpenAI Agents SDK integration and what Agnost AI captures.
+</Card>
+
+## Instrumentation setup
+
+Configure an OpenTelemetry provider that exports agent spans to Agnost AI. Pass a `RestateTracerProvider` to OpenInference to attach its spans to the active Restate invocation:
+
+```python telemetry.py {"CODE_LOAD::python/src/ai/agnost_telemetry.py"} 
+import os
+
+from openinference.instrumentation.openai_agents import OpenAIAgentsInstrumentor
+from opentelemetry import trace as trace_api
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from restate.ext.tracing import RestateTracerProvider
+
+provider = TracerProvider(
+    resource=Resource.create({"service.name": "restate-openai-agent"})
+)
+provider.add_span_processor(
+    BatchSpanProcessor(
+        OTLPSpanExporter(
+            endpoint="https://otel.agnost.ai/v1/traces",
+            headers={"X-Agnost-Project-ID": os.environ["AGNOST_PROJECT_ID"]},
+        )
+    )
+)
+trace_api.set_tracer_provider(provider)
+
+OpenAIAgentsInstrumentor().instrument(
+    tracer_provider=RestateTracerProvider(provider)
+)
+```
+
+Import `telemetry` before you create the Restate application. Call `provider.shutdown()` when the process exits to flush queued spans.
+
+## Group runs into conversations
+
+Agnost AI groups spans into conversations by session ID and attributes them to a user. Wrap the agent run in OpenInference's `using_attributes` in your handler:
+
+```python agent.py
+from openinference.instrumentation import using_attributes
+
+
+@agent_service.handler()
+async def run(_ctx: restate.Context, req: WeatherPrompt) -> str:
+    with using_attributes(session_id=req.session_id, user_id=req.user_id):
+        result = await DurableRunner.run(weather_agent, req.message)
+    return result.final_output
+```
+
+Invocations that share a `session_id` appear as one conversation in Agnost AI.
+
+<Accordion title="Run the example" icon="laptop">
+
+**Prerequisites**: Python 3.12 or later, [uv](https://docs.astral.sh/uv/getting-started/installation/), an [Agnost AI project ID](https://app.agnost.ai) (**Settings** > **General**), [OpenAI API key](https://platform.openai.com/api-keys), and [Restate installed](/installation).
+
+Get the weather agent template from the [OpenAI Agents SDK quickstart](/ai/sdk-integrations/openai-agents-sdk#quickstart):
+
+```bash
+restate example python-openai-agents-template && cd python-openai-agents-template
+```
+
+Install the OpenInference instrumentation and OpenTelemetry exporter. The template pins `openai-agents` 0.6.x, which OpenInference supports up to version 1.x:
+
+```bash
+uv add "openinference-instrumentation-openai-agents<2" opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
+```
+
+Create `telemetry.py` with the instrumentation setup above and import it at the top of `__main__.py`. Add `session_id` and `user_id` fields to `WeatherPrompt` and wrap the run in `using_attributes` as shown above.
+
+Configure your environment:
+
+```bash
+export AGNOST_PROJECT_ID="<agnost-project-id>"
+export OPENAI_API_KEY="<openai-api-key>"
+```
+
+Start the agent service:
+
+```bash
+uv run .
+```
+
+Register the agent service:
+
+```bash
+restate deployments register --yes http://localhost:9080
+```
+
+Invoke the agent through Restate:
+
+```bash
+curl --fail-with-body \
+  http://localhost:8080/restate/call/agent/run \
+  --json '{"message": "What is the weather in Bengaluru?", "session_id": "session-abc", "user_id": "user-42"}'
+```
+
+</Accordion>
+
+## Inspect conversations in Agnost AI
+
+Open [app.agnost.ai](https://app.agnost.ai) after the first invocation. Each session appears as a conversation for its user, with the agent run, every model call with its input, output and token usage, and each tool call such as `get_weather` with its arguments and result.
+Failed model and tool calls are marked as failures on the conversation, including calls that Restate later retried.
