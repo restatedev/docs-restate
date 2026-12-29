@@ -26,6 +26,10 @@ def fetch_order_history(user_id: int) -> list:
     ]
 
 
+def save_order(order_id: str, idempotency_key: str) -> None:
+    pass
+
+
 analytics_service = Service("AnalyticsService")
 
 
@@ -127,6 +131,23 @@ async def my_other_handler(ctx: Context, arg):
         call_future = typing.cast(RestateDurableCallFuture, f)
         ctx.cancel_invocation(await call_future.invocation_id())
     # <end_wait_completed>
+
+
+@my_service.handler()
+async def stop_when_attempt_ends(ctx: Context, order_ids: list[str]) -> int:
+    # <start_attempt_finished>
+    request = ctx.request()
+
+    def import_orders() -> int:
+        for order_id in order_ids:
+            if request.attempt_finished_event.is_set():
+                raise RuntimeError("Attempt ended, stop importing")
+            save_order(order_id, idempotency_key=f"{request.id}/{order_id}")
+        return len(order_ids)
+
+    imported = await ctx.run_typed("import orders", import_orders)
+    # <end_attempt_finished>
+    return imported
 
 
 @my_service.handler()
