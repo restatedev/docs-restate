@@ -64,6 +64,7 @@ except TerminalError as err:
 
   * You can limit retries by time or count
   * When the policy is exhausted, a `TerminalError` is thrown
+  * The policy is checked only when the function raises an error. If the process crashes, the attempt times out, or the Restate Server restarts, the function can run more than `max_attempts` times. See [what the limit covers](/guides/error-handling#at-the-run-block-level)
   * See the [Error Handling Guide](/guides/error-handling) and the [Sagas Guide](/guides/sagas) for patterns like compensation
 
   </Accordion>
@@ -75,6 +76,29 @@ except TerminalError as err:
     In such cases, you can adjust the service’s [inactivity timeout and abort timeout](/services/configuration) settings to accommodate longer execution times.
 
     For more information, see the [error handling guide](/guides/error-handling).
+  </Accordion>
+  <Accordion title="Stopping work when an attempt ends">
+    If the connection between Restate and your service is lost while a `ctx.run` is still executing, Restate retries the invocation in a new attempt. What happens to the function of the old attempt depends on how you defined it:
+
+    * `async def` functions are cancelled. `asyncio.CancelledError` is raised at the `await` they are waiting on.
+    * `def` functions run in a thread and keep running until they return. Their result is discarded, but their side effects still happen, possibly while the new attempt is running.
+
+    In a `def` function that does its work in several steps, check `ctx.request().attempt_finished_event` before each step, so the old attempt stops instead of running alongside the new one:
+
+```python {"CODE_LOAD::python/src/develop/journaling_results.py#attempt_finished"} 
+request = ctx.request()
+
+def import_orders() -> int:
+    for order_id in order_ids:
+        if request.attempt_finished_event.is_set():
+            raise RuntimeError("Attempt ended, stop importing")
+        save_order(order_id, idempotency_key=f"{request.id}/{order_id}")
+    return len(order_ids)
+
+imported = await ctx.run_typed("import orders", import_orders)
+```
+
+    This stops work that has not happened yet. It cannot take back a request that already reached the other system, so calls that are not idempotent still need an idempotency key, like the invocation ID above.
   </Accordion>
 
 </AccordionGroup>
